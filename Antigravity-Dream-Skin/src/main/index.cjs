@@ -1,5 +1,5 @@
 const{app,BrowserWindow,ipcMain,Tray,Menu,nativeImage}=require("electron"),path=require("node:path"),os=require("node:os");
-const{DreamSkinSettings,DEFAULT_SETTINGS}=require("../domain/settings.cjs"),{DreamSkinThemeLoader}=require("../domain/theme-loader.cjs"),{HostController}=require("../domain/host-controller.cjs");
+const{DreamSkinSettings,DEFAULT_SETTINGS}=require("../domain/settings.cjs"),{DreamSkinThemeLoader}=require("../domain/theme-loader.cjs"),{HostController}=require("../domain/host-controller.cjs"),{HostGuard}=require("../../../shared/host-guard.cjs");
 const dataDir=process.argv.find(a=>a.startsWith("--data-dir="))?.slice(11)||path.join(os.homedir(),".antigravity-dream-skin");
 app.setPath("userData",path.join(dataDir,"runtime"));app.setName("Gemini · Dream Skin");
 if(!app.requestSingleInstanceLock())app.quit();
@@ -9,7 +9,9 @@ else{
  const settings=new DreamSkinSettings(path.join(dataDir,"settings.json")),loader=new DreamSkinThemeLoader();
  if(process.argv.includes("--enable"))settings.update({enabled:true});
  if(process.argv.includes("--disable"))settings.update({enabled:false});
- const controller=new HostController(loader,()=>{if(win&&!win.isDestroyed())win.webContents.send("dream:state",snapshot());});
+ // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
+ const hostGuard=new HostGuard({onEvent:()=>{try{controller.tick();}catch{}}});
+ const controller=new HostController(loader,()=>{if(win&&!win.isDestroyed())win.webContents.send("dream:state",snapshot());},{hint:()=>hostGuard.hint});
  const snapshot=()=>{let wallpaper=null,wallpaperError=null;try{wallpaper=loader.verifyIntegrity().name;}catch(error){wallpaperError=error.message;}return{settings:settings.getAll(),defaults:DEFAULT_SETTINGS,status:controller.status,wallpaper,wallpaperError};};
  function show(){
   if(win&&!win.isDestroyed()){win.show();win.focus();return;}
@@ -26,8 +28,8 @@ else{
  app.on("second-instance",(_event,args)=>{if(args.includes("--quit")){app.quit();return;}if(args.includes("--enable")||args.includes("--disable")){settings.update({enabled:args.includes("--enable")});controller.update(settings.getAll());}if(!args.includes("--background"))show();});
  app.whenReady().then(()=>{
   if(!process.argv.includes("--background"))show();tray=new Tray(nativeImage.createFromPath(path.join(__dirname,"../../assets/app-icon.ico")));tray.setToolTip("Dream Skin");
-  tray.setContextMenu(Menu.buildFromTemplate([{label:"打开皮肤设置",click:show},{label:"关闭皮肤并恢复原样",click:async()=>{settings.update({enabled:false});await controller.update(settings.getAll());}},{type:"separator"},{label:"退出并恢复原样",click:()=>app.quit()}]));tray.on("double-click",show);controller.start(settings.getAll());
+  tray.setContextMenu(Menu.buildFromTemplate([{label:"打开皮肤设置",click:show},{label:"关闭皮肤并恢复原样",click:async()=>{settings.update({enabled:false});await controller.update(settings.getAll());}},{type:"separator"},{label:"退出并恢复原样",click:()=>app.quit()}]));tray.on("double-click",show);hostGuard.start();controller.start(settings.getAll());
  });
- app.on("before-quit",e=>{if(quitting)return;e.preventDefault();quitting=true;controller.stop().finally(()=>{tray?.destroy();app.quit();});});
+ app.on("before-quit",e=>{if(quitting)return;e.preventDefault();quitting=true;hostGuard.stop();controller.stop().finally(()=>{tray?.destroy();app.quit();});});
  app.on("window-all-closed",()=>{if(!settings.get("enabled"))app.quit();});
 }

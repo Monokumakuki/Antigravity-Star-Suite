@@ -2,7 +2,8 @@
 async function installTheme(config){
  const key="__agyDreamSkinV2";
  if(window[key]){if(window[key].owner!==config.owner)throw new Error("皮肤由另一个运行实例管理");if(window[key].status().applied){window[key].update(config);return window[key].status();}window[key].destroy();}
- const root=document.querySelector("#root")||document.querySelector("#app");
+ const pickRoot=()=>{for(const selector of ["#root","#app","#agy-app","main"]){const el=document.querySelector(selector);if(el&&el.getBoundingClientRect().height>innerHeight*.4)return el;}return [...document.body.children].find(el=>!el.id.startsWith("agy-dream")&&el.getBoundingClientRect().height>innerHeight*.4)||null;};
+ const root=pickRoot();
  if(!root)return{applied:false,reason:"unsupported-root"};
  const image=new Image();image.src=config.image;await image.decode();
  if(!root.isConnected)return{applied:false,reason:"detached-root"};
@@ -82,7 +83,7 @@ async function installTheme(config){
    if(rect.height<=80&&rect.width>area.width*.3&&getComputedStyle(fade).backgroundImage.includes("linear-gradient"))mark(fade,"data-agy-dream-fade");
   }
   for(let parent=area.scope;parent&&root.contains(parent);parent=parent.parentElement){if(!nativeBackgrounds.has(parent))nativeBackgrounds.set(parent,getComputedStyle(parent).backgroundColor);mark(parent,"data-agy-dream-clear");if(parent===root)break;}
-  for(const article of area.scope.querySelectorAll(".scroll-mt-4,[role=article],.prose,.markdown-body")){const plate=article.closest(".scroll-mt-4")||article;mark(plate,"data-agy-dream-reading");seen.add(plate);for(const segment of article.querySelectorAll("p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,table")){if(!segment.parentElement.closest("ul,ol,blockquote,table,pre,.monaco-editor,.cm-editor,.xterm,form"))mark(segment,"data-agy-dream-segment");}}
+  for(const article of area.scope.querySelectorAll(".scroll-mt-4,[role=article],article,.prose,.markdown-body,[data-message-author-role],[data-testid*=message]")){const plate=article.closest(".scroll-mt-4,[data-message-author-role]")||article;mark(plate,"data-agy-dream-reading");seen.add(plate);for(const segment of article.querySelectorAll("p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,table")){if(!segment.parentElement.closest("ul,ol,blockquote,table,pre,.monaco-editor,.cm-editor,.xterm,form"))mark(segment,"data-agy-dream-segment");}}
   for(const composer of area.scope.querySelectorAll(".surface-composer,form")){
    let plate=composer,parent=composer.parentElement;
    while(parent&&parent!==root){
@@ -124,7 +125,7 @@ async function installTheme(config){
  }
  document.head.append(style);document.body.prepend(layer);document.documentElement.classList.add("agy-dream-active-v2");
  update(config);observer=new MutationObserver(schedule);observer.observe(root,{childList:true,subtree:true});resize=new ResizeObserver(schedule);resize.observe(root);
- const status=()=>({applied:active&&root.isConnected&&layer.isConnected&&style.isConnected,protected:root.querySelectorAll("[data-agy-dream-protect]").length,surfaces:root.querySelectorAll("[data-agy-dream-clear]").length,trackedChanges:saved.length});
+ const status=()=>({applied:active&&root.isConnected&&layer.isConnected&&style.isConnected,protected:root.querySelectorAll("[data-agy-dream-protect]").length,surfaces:root.querySelectorAll("[data-agy-dream-clear]").length,trackedChanges:saved.length,pane:!!document.querySelector(".agy-sheet"),build:(String(navigator.userAgent||"").match(/Antigravity\/[\d.]+/)||[null])[0]});
  window[key]={update,destroy,status,owner:config.owner};return status();
 }
 module.exports={installTheme};

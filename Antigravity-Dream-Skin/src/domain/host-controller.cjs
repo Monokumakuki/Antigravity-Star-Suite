@@ -7,6 +7,7 @@ class HostController {
     this.onStatus = onStatus;
     this.discover = options.discover || discover;
     this.createClient = options.createClient || (url => new Cdp(url));
+    this.hint = options.hint || (() => null);
     this.client = null;
     this.settings = { enabled: false };
     this.status = { connected: false, applied: false, message: "等待连接 Antigravity" };
@@ -39,7 +40,7 @@ class HostController {
       if (!this.client || this.client.closed) {
         const found = await this.discover();
         if (!found) {
-          this.report({ connected: false, applied: false, message: "请先打开 Antigravity，检测到后自动连接" });
+          this.report({ connected: false, applied: false, message: this.hint() || "请先打开 Antigravity，检测到后自动连接" });
           return;
         }
         this.client = this.createClient(found.target.webSocketDebuggerUrl);
