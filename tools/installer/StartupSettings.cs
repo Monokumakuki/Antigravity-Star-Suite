@@ -25,8 +25,10 @@ internal static class StartupSettings {
   }
  }
  public static void StartApp(bool background){
-  var p=new ProcessStartInfo(Path.Combine(Root,AppExe),(background?"--background":"")+(Kind=="Skin"&&background?" --enable":"")){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Root};
-  p.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");Process.Start(p);
+  // ShellExecute: a child started with UseShellExecute=false inherits our stdio handles and can die
+  // with "EPIPE: broken pipe" once the parent exits. Electron apps are GUI-subsystem, so no console flashes.
+  var p=new ProcessStartInfo(Path.Combine(Root,AppExe),(background?"--background":"")+(Kind=="Skin"&&background?" --enable":"")){UseShellExecute=true,WorkingDirectory=Root};
+  Process.Start(p);
  }
  public static bool ShouldLaunch(bool auto,bool linked,bool first,bool host,bool previous){return (auto&&first)||(linked&&host&&!previous);}
  static bool HostRunning(){var all=Process.GetProcessesByName("Antigravity");try{foreach(var p in all)try{if(p.SessionId==Process.GetCurrentProcess().SessionId)return true;}catch{}return false;}finally{foreach(var p in all)p.Dispose();}}

@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { HostGuard, stripDebugArgs, withDebugArgs, hasDebugArgs, hostExeFromCommandLine, DEBUG_ARGS } = require("./host-guard.cjs");
+const { HostGuard, stripDebugArgs, withDebugArgs, hasDebugArgs, hostExeFromCommandLine, relaunchScript, DEBUG_ARGS } = require("./host-guard.cjs");
 
 const HOST = "C:\\Users\\Test\\AppData\\Local\\Programs\\antigravity\\Antigravity.exe";
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "star-guard-"));
@@ -175,4 +175,20 @@ test("recovery decisions are logged once per state instead of once per tick", as
   await guard.tick();
   const recovery = calls.logs.filter(line => line.startsWith("repair-only"));
   assert.equal(recovery.length, 1);
+});
+
+// Regression: a host started through ProcessStartInfo(UseShellExecute=false) inherits this
+// PowerShell's redirected stdout and dies with "EPIPE: broken pipe" the moment the pipe closes.
+test("relaunch detaches the host through ShellExecute instead of inheriting stdio", () => {
+  const script = relaunchScript();
+  assert.match(script, /Start-Process -FilePath \$env:STAR_HOST/);
+  assert.doesNotMatch(script, /UseShellExecute=\$false/);
+  assert.doesNotMatch(script, /ProcessStartInfo/);
+});
+
+test("relaunch still refuses to force-kill and waits for the observed pids", () => {
+  const script = relaunchScript();
+  assert.match(script, /CloseMainWindow/);
+  assert.doesNotMatch(script, /Stop-Process|Kill\(/);
+  assert.match(script, /AddSeconds\(45\)/);
 });

@@ -132,23 +132,23 @@ async function repairLaunchEntries({ stateDir, debugArgs = DEBUG_ARGS, hostExe =
 // Close only the host processes that were actually observed without the debug flag, then wait
 // for those pids instead of any process named Antigravity, so a newer instance is never mistaken
 // for the leftover one. Never force-kills: a host that refuses to close is left running.
-async function relaunchHost({ hostExe, debugArgs = DEBUG_ARGS, pids = [] }) {
-  const script = [
+// The new host must be detached through ShellExecute: this PowerShell runs with redirected stdio,
+// and a host inheriting that pipe dies with "EPIPE: broken pipe" once the pipe closes.
+function relaunchScript() {
+  return [
     "$ErrorActionPreference='SilentlyContinue'",
     "$targets=@($env:STAR_PIDS -split ',' | Where-Object { $_ -match '^\\d+$' } | ForEach-Object { [int]$_ })",
     "foreach($id in $targets){ $p=Get-Process -Id $id -ErrorAction SilentlyContinue; if($p -and $p.MainWindowHandle -ne 0){ $p.CloseMainWindow() | Out-Null } }",
     "$deadline=(Get-Date).AddSeconds(45)",
     "while(((Get-Process -Id $targets -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0) -and ((Get-Date) -lt $deadline)){ Start-Sleep -Milliseconds 400 }",
     "if((Get-Process -Id $targets -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0){ '{\"closed\":false}' ; return }",
-    "$info=New-Object System.Diagnostics.ProcessStartInfo",
-    "$info.FileName=$env:STAR_HOST",
-    "$info.Arguments=$env:STAR_ARGS",
-    "$info.WorkingDirectory=[IO.Path]::GetDirectoryName($env:STAR_HOST)",
-    "$info.UseShellExecute=$false",
-    "$info.EnvironmentVariables.Remove('ELECTRON_RUN_AS_NODE')",
-    "[System.Diagnostics.Process]::Start($info) | Out-Null",
+    "Start-Process -FilePath $env:STAR_HOST -ArgumentList $env:STAR_ARGS -WorkingDirectory ([IO.Path]::GetDirectoryName($env:STAR_HOST)) | Out-Null",
     "'{\"closed\":true,\"started\":true}'",
   ].join("\n");
+}
+
+async function relaunchHost({ hostExe, debugArgs = DEBUG_ARGS, pids = [] }) {
+  const script = relaunchScript();
   const { stdout } = await runPowerShell(script, {
     STAR_HOST: hostExe,
     STAR_ARGS: debugArgs,
@@ -321,4 +321,4 @@ class HostGuard {
   }
 }
 
-module.exports = { HostGuard, probeHosts, repairLaunchEntries, relaunchHost, stripDebugArgs, withDebugArgs, hasDebugArgs, hostExeFromCommandLine, defaultStateDir, knownHostPaths, DEBUG_ARGS };
+module.exports = { HostGuard, probeHosts, repairLaunchEntries, relaunchHost, relaunchScript, stripDebugArgs, withDebugArgs, hasDebugArgs, hostExeFromCommandLine, defaultStateDir, knownHostPaths, DEBUG_ARGS };

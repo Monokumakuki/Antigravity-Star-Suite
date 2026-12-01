@@ -50,10 +50,10 @@
 
 ## Windows 一键安装（推荐）
 
-从 [v0.2.15 发布页](https://github.com/Monokumakuki/Antigravity-Star-Suite/releases/tag/v0.2.15) 分别下载：
+从 [v0.2.16 发布页](https://github.com/Monokumakuki/Antigravity-Star-Suite/releases/tag/v0.2.16) 分别下载：
 
-- `StarWidget-Setup-0.2.15-x64.exe`：星语桌宠挂件。
-- `DreamSkin-Setup-0.2.15-x64.exe`：织梦壁纸皮肤。
+- `StarWidget-Setup-0.2.16-x64.exe`：星语桌宠挂件。
+- `DreamSkin-Setup-0.2.16-x64.exe`：织梦壁纸皮肤。
 
 双击后保留“安装后自动配置 Antigravity 连接（推荐）”，按需勾选“打开 Antigravity 时联动启动”，再点“一键安装”。首次若提示重启，请先保存宿主任务，再同意正常重启；不会强制结束。以后从桌面 **Antigravity（星语连接）** 打开宿主即可，不需要输入端口或命令。每个安装包独立包含 Electron，无需 Node.js、npm 或编译工具。需要 Windows 10/11 x64 与系统自带的 .NET Framework 4.x；不支持 macOS/Linux 或原生 Windows ARM64 安装。程序安装到当前用户目录，不需要管理员权限。
 

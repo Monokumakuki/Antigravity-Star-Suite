@@ -78,7 +78,9 @@ internal static class HostConnection {
   string file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Antigravity/DevToolsActivePort");
   try{int port=Int32.Parse(File.ReadLines(file).First());if(port<1||port>65535)return false;var request=(HttpWebRequest)WebRequest.Create("http://127.0.0.1:"+port+"/json/list");request.Timeout=1500;request.Proxy=null;using(var response=request.GetResponse())using(var reader=new StreamReader(response.GetResponseStream())){string text=reader.ReadToEnd();return text.Contains("webSocketDebuggerUrl")&&text.Contains("127.0.0.1");}}catch{return false;}
  }
- static void StartHost(string host){var info=new ProcessStartInfo(host,ConnectedArguments("")){WorkingDirectory=Path.GetDirectoryName(host),UseShellExecute=false};info.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");Process.Start(info);}
+ // ShellExecute keeps the host detached: UseShellExecute=false makes it inherit our stdio handles, and
+ // it dies with "EPIPE: broken pipe" on the first console write after we exit.
+ static void StartHost(string host){var info=new ProcessStartInfo(host,ConnectedArguments("")){WorkingDirectory=Path.GetDirectoryName(host),UseShellExecute=true};Process.Start(info);}
  public static void Connect(){
   string host=Locate();if(host==null)return;Configure(host,Links(),DesktopLink);
   if(!Available()){
