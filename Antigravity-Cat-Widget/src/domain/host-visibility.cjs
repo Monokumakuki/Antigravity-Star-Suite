@@ -12,12 +12,14 @@ function snapToEdges(area,size,height,visualX,y){
  if(bottom<=120&&Math.min(left,right)<=120)return{visualX:left<right?area.x:area.x+area.width-size,y:area.y+area.height-height};
  return{visualX:left<40?area.x:right<40?area.x+area.width-size:visualX,y:bottom<40?area.y+area.height-height:y};
 }
+function widgetWidth(size){return Math.max(420,Math.ceil(size*1.76));}
+function widgetHeight(size){return Math.round(size*1146/1372+340+Math.max(0,(size-220)*.95));}
 function hostPlacement(state,scale,offsetX=18,offsetY=18,dock=""){
  if(!["host","self"].includes(state.kind)||!validBounds(state.bounds))return null;
  const area=state.bounds;
- const effectiveScale=Math.floor(Math.min(scale,area.width-80,(area.height-340)*1372/1146));
- if(effectiveScale<140||area.width<360)return null;
- const width=Math.max(360,effectiveScale+80),height=Math.round(effectiveScale*1146/1372+340);
+ const effectiveScale=Math.floor(Math.min(scale,area.width/1.76,(area.height-340)*1372/1146,(area.height-340+220*.95)/(1146/1372+.95)));
+ if(effectiveScale<140||area.width<widgetWidth(140))return null;
+ const width=widgetWidth(effectiveScale),height=widgetHeight(effectiveScale);
  return{scale:effectiveScale,...characterPlacement(area,effectiveScale,{width,height},dock==="left"?area.x:dock==="right"?area.x+area.width-effectiveScale:area.x+area.width-effectiveScale-offsetX,area.y+area.height-height-offsetY)};
 }
 class ForegroundMonitor extends EventEmitter{
@@ -39,4 +41,4 @@ class ForegroundMonitor extends EventEmitter{
  }
  stop(){const child=this.child;this.child=null;if(child&&!this.bound){child.kill();return;}if(child){child.stdin.end("detach\n");const timer=setTimeout(()=>child.kill(),1000);timer.unref();}this.state={kind:"unknown",bounds:null};}
 }
-module.exports={ForegroundMonitor,hostPlacement,validBounds,characterPlacement,snapToEdges};
+module.exports={ForegroundMonitor,hostPlacement,validBounds,characterPlacement,snapToEdges,widgetWidth,widgetHeight};

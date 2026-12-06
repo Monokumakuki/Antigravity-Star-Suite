@@ -1,9 +1,16 @@
 const{contextBridge,ipcRenderer}=require("electron");
 contextBridge.exposeInMainWorld("widgetApi",{
  get:()=>ipcRenderer.invoke("widget:get"),save:v=>ipcRenderer.invoke("widget:settings",v),
- command:v=>ipcRenderer.send("widget:command",v),pointer:v=>ipcRenderer.invoke("widget:pointer",v),
+ command:v=>ipcRenderer.send("widget:command",v),screenReply:text=>ipcRenderer.invoke("widget:screen-reply",text),pointer:v=>ipcRenderer.invoke("widget:pointer",v),
  hit:v=>ipcRenderer.send("widget:hit",v),audio:v=>ipcRenderer.invoke("widget:audio",v),
  subscribe:callback=>{const h=(_e,data)=>callback(data);ipcRenderer.on("widget:snapshot",h);return()=>ipcRenderer.removeListener("widget:snapshot",h);},
  onStep:callback=>{const h=(_e,data)=>callback(data);ipcRenderer.on("widget:step",h);return()=>ipcRenderer.removeListener("widget:step",h);}
  ,onReaction:callback=>{const h=()=>callback();ipcRenderer.on("widget:reaction",h);return()=>ipcRenderer.removeListener("widget:reaction",h);}
+});
+
+contextBridge.exposeInMainWorld("dreamApi",{
+ get:()=>ipcRenderer.invoke("dream:get"),save:value=>ipcRenderer.invoke("dream:save",value),
+ wall:(action,value)=>ipcRenderer.invoke("dream:wall",action,value),previewOpacity:value=>ipcRenderer.send("dream:opacity",value),refresh:()=>ipcRenderer.invoke("dream:refresh"),
+ quit:()=>ipcRenderer.send("dream:quit"),
+ subscribe:callback=>{const handler=(_event,data)=>callback(data);ipcRenderer.on("dream:state",handler);return()=>ipcRenderer.removeListener("dream:state",handler);}
 });

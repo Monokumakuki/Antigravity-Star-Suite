@@ -1,3 +1,7 @@
+## 0.2.17
+- Four-page widget with Gemini quota, latest model step, daily usage and a 15-day token chart with context.
+- Screen companions support manual and automatic interactions, short contextual replies, local memory, quota-aware cadence and Gemini 4 Hydrogen Low through Antigravity CLI.
+- Unified tray/settings, new widget reactions, transparent glass, Wallpaper Engine source support and optional assistant-response stickers.
 # 更新记录
 
 ## 0.2.16 · 修复升级后弹窗与 https 页面识别 / 2026-12-01

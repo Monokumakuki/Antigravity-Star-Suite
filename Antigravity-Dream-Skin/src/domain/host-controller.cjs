@@ -1,9 +1,11 @@
+const fs = require("node:fs");
 const { discover, Cdp } = require("../../../shared/host.cjs");
 const { installTheme } = require("../host/theme.cjs");
 class HostController {
   constructor(loader, onStatus, options = {}) {
     this.owner = require("node:crypto").randomUUID();
     this.loader = loader;
+    this.resolveMedia = options.resolveMedia;
     this.onStatus = onStatus;
     this.discover = options.discover || discover;
     this.createClient = options.createClient || (url => new Cdp(url));
@@ -47,7 +49,7 @@ class HostController {
         this.signature = null;
       }
       const current = await this.client.evaluate(
-        "({ready:document.readyState,themed:!!window.__agyDreamSkinV2?.status().applied,owner:window.__agyDreamSkinV2?.owner})"
+        "({ready:document.readyState,themed:!!window.__agyDreamSkinV2?.status().applied,mediaKey:window.__agyDreamSkinV2?.status().mediaKey,owner:window.__agyDreamSkinV2?.owner})"
       );
       if (revision !== this.revision || this.stopping) return;
       if (!settings.enabled) {
@@ -67,14 +69,36 @@ class HostController {
         this.report({ connected: true, applied: false, message: "已连接 · 皮肤由另一个运行实例管理" });
         return;
       }
-      const signature = JSON.stringify(settings);
+      const media = this.resolveMedia ? await this.resolveMedia(settings) : null;
+      if (revision !== this.revision || this.stopping) return;
+      const signature = JSON.stringify([settings, media?.id, media?.file, media?.stamp]);
+
       if (!current.themed || signature !== this.signature) {
-        const payload = { ...this.loader.payload(settings), owner: this.owner };
-        const result = await this.client.evaluate("(" + installTheme.toString() + ")(" + JSON.stringify(payload) + ")");
+        const paint=async (item,existing=false)=>{
+          const payload={...this.loader.payload(settings,item),owner:this.owner};
+          if(existing){delete payload.image;delete payload.video;}
+          return this.client.evaluate("("+installTheme.toString()+")("+JSON.stringify(payload)+")");
+        };
+        let result,shown=media;
+        try{
+          if(media?.kind==="video"&&current.mediaKey===media.stamp&&current.themed){
+            result=await paint({...media,staged:true},true);
+          }else if(media?.kind==="video"&&media.size<=180*1024*1024){
+            this.report({connected:true,applied:current.themed,message:"正在准备视频壁纸 · "+media.label});
+            result=await this.stageVideo(media,paint);
+          }else if(media?.kind==="video")throw Error("视频超过宿主播放上限");
+          else result=await paint(media,current.themed&&current.mediaKey===media?.stamp);
+        }catch(error){
+          if(media?.kind!=="video"||!media.poster||media.poster===media.file)throw error;
+          shown={...media,file:media.poster,stamp:media.stamp+"-poster",kind:"image",previewFallback:true};
+          result=await paint(shown,current.themed&&current.mediaKey===shown.stamp);
+        }
         this.signature = signature;
         this.report({
           connected: true, ...result,
-          message: result.applied ? "已应用到真实 Antigravity · 可随时关闭" : "宿主布局已变化，等待重新应用"
+          message: result.applied ? "已应用到 Antigravity"+(shown?" · "+shown.label+(shown.previewFallback?"（预览图）":""):"") : result.reason==="unsupported-root"
+              ? "已连接 · 当前宿主布局未识别"+(result.build?" · "+result.build:"")+"，皮肤暂未应用"
+              : "宿主布局已变化，等待重新应用"
         });
       }
     } catch (error) {
@@ -82,6 +106,34 @@ class HostController {
       this.client = null;
       this.signature = null;
       this.report({ connected: false, applied: false, message: "暂未接入：" + error.message });
+    }
+  }
+  async previewOpacity(value){
+    this.pendingOpacity=value;
+    if(this.previewingOpacity)return;
+    this.previewingOpacity=true;
+    try{
+      while(this.pendingOpacity!==undefined&&!this.stopping){
+        const next=this.pendingOpacity;
+        this.pendingOpacity=undefined;
+        const client=this.client;
+        if(!this.settings.enabled||!client||client.closed)continue;
+        await client.evaluate("window.__agyDreamSkinV2?.owner==="+JSON.stringify(this.owner)+"&&window.__agyDreamSkinV2.setOpacity("+next/100+")");
+      }
+    }catch{}finally{this.previewingOpacity=false;}
+  }
+  async stageVideo(media,paint){
+    const owner=JSON.stringify(this.owner);
+    await this.client.evaluate("window.__agyDreamStagedVideo={owner:"+owner+",parts:[]};true");
+    try{
+      for await(const chunk of fs.createReadStream(media.file,{highWaterMark:3*1024*1024})){
+        if(this.stopping)throw Error("取消壁纸加载");
+        const bytes=JSON.stringify(chunk.toString("base64"));
+        await this.client.evaluate("window.__agyDreamStagedVideo.parts.push(Uint8Array.fromBase64("+bytes+"));true");
+      }
+      return await paint({...media,staged:true});
+    }finally{
+      try{await this.client.evaluate("if(window.__agyDreamStagedVideo?.owner==="+owner+")delete window.__agyDreamStagedVideo;true");}catch{}
     }
   }
   start(settings) {

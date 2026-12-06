@@ -1,9 +1,14 @@
-const {app,BrowserWindow,screen,Tray,Menu,ipcMain,nativeImage,globalShortcut,shell,powerMonitor}=require("electron");
+const {app,desktopCapturer,BrowserWindow,screen,Tray,Menu,ipcMain,nativeImage,globalShortcut,shell,powerMonitor}=require("electron");
 const path=require("node:path"),os=require("node:os");
 const {SettingsManager}=require("../domain/settings.cjs"),{UsageLedger}=require("../domain/ledger.cjs"),{WidgetStateMachine}=require("../domain/state-machine.cjs"),{TranscriptAdapter}=require("../adapters/transcript-adapter.cjs"),{AudioManager}=require("../domain/audio-manager.cjs");
 const {HostQuotaAdapter}=require("../adapters/host-quota.cjs");
-const {ForegroundMonitor,hostPlacement,characterPlacement,snapToEdges}=require("../domain/host-visibility.cjs");
+const {ForegroundMonitor,hostPlacement,characterPlacement,snapToEdges,widgetWidth,widgetHeight}=require("../domain/host-visibility.cjs");
+const {discover,Cdp}=require("../../../shared/host.cjs");
 const {HostGuard}=require("../../../shared/host-guard.cjs");
+const {askAntigravity,locateCli,purgeScreenCaptures}=require("../domain/screen-model.cjs");
+const {ScreenChat}=require("../domain/screen-chat.cjs");
+const {checkRelease}=require("../domain/github-release.cjs");
+const version=require("../../../package.json").version;
 const dataDir=process.argv.find(a=>a.startsWith("--data-dir="))?.slice(11)||path.join(os.homedir(),".antigravity-cat-widget");
 app.setPath("userData",path.join(dataDir,"runtime"));app.setName("喵言喵语桌宠");
 // Transparent Chromium surfaces can stop presenting after GPU/desktop transitions.
@@ -11,23 +16,69 @@ app.disableHardwareAcceleration();
 if(!app.requestSingleInstanceLock())app.quit();
 else if(process.argv.includes("--quit"))app.quit();
 else{
+ let update=null,updateTimer;
  let quitting=false,recoveryTimer,visualTimer,visualChecking=false,blankFrames=0,visualCheckInterval=15000,lastVisualCheck=0,uptimeCheckTimer,hostGuard;
  const recoveryLog=reason=>{try{require("node:fs").appendFileSync(path.join(dataDir,"recovery.log"),new Date().toISOString()+" "+reason+"\n");}catch{}};
+ let panelTab,hostHideTimer,screenshotCleanupTimer;
  let win,tray,panel,drag=null,source={online:false,source:"正在读取本机日志",files:0},saveTimer,displayScale=null,hostArea=null,hostLayout=null,dragTimer=null,facing="right",dockSide="",artShift=0,hostWasOnline=false,offlineTimer;
+ const {initializeDreamSkin}=require("../../../Antigravity-Dream-Skin/src/main/index.cjs");
+ const dream=initializeDreamSkin({panel:()=>panel,dataDir:process.argv.some(arg=>arg.startsWith("--data-dir="))?path.join(dataDir,"skin"):undefined});
  const foreground=new ForegroundMonitor(),quotaAdapter=new HostQuotaAdapter();
  const dialogue=require("../../assets/dialogue/zh-CN.json");
  const running=new Set();
  const settings=new SettingsManager(path.join(dataDir,"settings.json")),ledger=new UsageLedger({storagePath:path.join(dataDir,"usage-v2.json")}),sm=new WidgetStateMachine("offline"),adapter=new TranscriptAdapter(),audio=new AudioManager();
- const snapshot=()=>{ledger.quotaRemainingPercent=settings.get("manualQuota")===true?settings.get("manualPercent"):null;return{artShift,dockSide,quotaWindows:quotaAdapter.snapshot,facing,state:sm.currentState,persistentState:sm.persistentState,dialogue:dialogue.lines,settings:settings.getAll(),displayScale:displayScale||settings.get("scale"),visibility:{supported:process.platform==="win32",foreground:foreground.state.kind,nativeAttached:foreground.state.attached===true,withinHost:!!hostArea},ledger:ledger.getSnapshot(),source,presets:audio.getPresetList()};};
+ let screenConnection="",screenTesting=false;
+ const startedAt=Date.now();
+ let consecutiveErrors=0,lastStepEvent=null,lastStepAt=0;
+ const screenChat=new ScreenChat({
+  dataDir:path.join(dataDir,"screen-dialogue"),
+  isAvailable:()=>!!win?.isVisible()&&!win.isMinimized(),
+  onUpdate:()=>publish(),
+  quota:()=>[quotaAdapter.snapshot.fiveHour,quotaAdapter.snapshot.weekly],
+  getContext:()=>{
+   const now=new Date(),hour=now.getHours();
+   const period=hour<5?"深夜":hour<9?"清晨":hour<12?"上午":hour<14?"中午":hour<18?"下午":hour<22?"晚上":"夜深了";
+   const hhmm=String(hour).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");
+   return{localTime:hhmm+"（"+period+"）",hour,activeMinutes:Math.max(1,Math.round((Date.now()-startedAt)/60000)),todaySteps:ledger.getSnapshot().todaySteps,isRunning:running.size>0,consecutiveErrors,lastStepEvent,lastStepAgeSec:lastStepAt?Math.round((Date.now()-lastStepAt)/1000):null};
+  },
+  capture:async scope=>{
+   const desktop=scope==="desktop";
+   const hostId=foreground.state.hostId;
+   const sources=await desktopCapturer.getSources({types:[desktop?"screen":"window"],thumbnailSize:desktop?{width:1024,height:640}:{width:1280,height:800},fetchWindowIcons:false}).catch(()=>[]);
+   const usable=sources.filter(item=>!item.thumbnail.isEmpty());
+   const source=desktop
+    ?usable.find(item=>item.display_id===String(screen.getPrimaryDisplay().id))||usable[0]
+    :usable.find(item=>hostId&&item.id.split(":")[1]===String(hostId))
+      ||usable.find(item=>/antigravity/i.test(item.name)&&!/星语|dream skin/i.test(item.name));
+   let frame=source?.thumbnail,sourceId=source?.id;
+   if(!frame&&!desktop){
+    const host=await discover();
+    if(!host)return null;
+    const client=new Cdp(host.target.webSocketDebuggerUrl);
+    try{
+     const size=await client.evaluate("({width:innerWidth,height:innerHeight,visible:document.visibilityState==='visible'})");
+     if(!size.visible||size.width<1||size.height<1)return null;
+     const clip={x:0,y:0,width:size.width,height:size.height,scale:Math.min(1,1280/size.width,800/size.height)};
+     const shot=await client.send("Page.captureScreenshot",{format:"jpeg",quality:81,clip,captureBeyondViewport:false});
+     frame=nativeImage.createFromBuffer(Buffer.from(shot.data,"base64"));sourceId="host:"+host.target.id;
+    }catch{return null;}finally{client.close();}
+   }
+   if(!frame||frame.isEmpty())return null;
+   const signature=frame.resize({width:48,height:30,quality:"good"}).toBitmap();
+   return {image:frame.toJPEG(desktop?72:78),signature,source:sourceId};
+  }
+ });
+ const snapshot=()=>{ledger.quotaRemainingPercent=settings.get("manualQuota")===true?settings.get("manualPercent"):null;return{artShift,dockSide,update:settings.get("ignoreGithubUpdates")?null:update,screenChat:screenChat.state,screenConnection,quotaWindows:quotaAdapter.snapshot,facing,state:sm.currentState,persistentState:sm.persistentState,dialogue:dialogue.lines,dialogueReactions:dialogue.reactions,settings:settings.getAll(),displayScale:displayScale||settings.get("scale"),visibility:{supported:process.platform==="win32",foreground:foreground.state.kind,nativeAttached:foreground.state.attached===true,withinHost:!!hostArea},ledger:ledger.getSnapshot(),source,presets:audio.getPresetList()};};
  const send=(channel,data)=>{for(const w of [win,panel])if(w&&!w.isDestroyed())w.webContents.send(channel,data);};
  const publish=()=>send("widget:snapshot",snapshot());
  function syncQuotaState(){if(["idle","warning"].includes(sm.persistentState))sm.setPersistentState((settings.get("manualQuota")?[settings.get("manualPercent"),settings.get("manualWeeklyPercent")]:[quotaAdapter.snapshot.fiveHour,quotaAdapter.snapshot.weekly]).some(v=>typeof v==="number"&&v<=20)?"warning":"idle");}
- function bounds(size=settings.get("scale")){return{width:Math.max(360,size+80),height:Math.round(size*1146/1372+340)};}
+ function bounds(size=settings.get("scale")){return{width:widgetWidth(size),height:widgetHeight(size)};}
  function safePosition(x,y,w,h){const area=screen.getDisplayNearestPoint({x:Number.isFinite(x)?x:screen.getPrimaryDisplay().workArea.x,y:Number.isFinite(y)?y:0}).workArea;return{x:Math.round(Number.isFinite(x)?Math.max(area.x,Math.min(area.x+area.width-w,x)):area.x+area.width-w-18),y:Math.round(Number.isFinite(y)?Math.max(area.y,Math.min(area.y+area.height-h,y)):area.y+area.height-h-18)};}
+ function cancelHostHide(){clearTimeout(hostHideTimer);hostHideTimer=null;}
  function syncVisibility(){
   if(!win||win.isDestroyed())return;
   if(!settings.get("hostWindowOnly")){
-   hostArea=null;hostLayout=null;displayScale=settings.get("scale");
+   cancelHostHide();hostArea=null;hostLayout=null;displayScale=settings.get("scale");
    if(!win.isVisible())win.showInactive();
    return;
   }
@@ -36,13 +87,22 @@ else{
   if(state.bounds)state={...state,bounds:screen.screenToDipRect(null,state.bounds)};
   const placement=hostPlacement(state,settings.get("scale"),settings.get("hostOffsetX"),settings.get("hostOffsetY"),settings.get("hostDock"));
 
-  // Hide widget when host is unavailable (hidden/minimized/too small)
   if(!placement){
-   hostArea=null;hostLayout=null;
-   if(drag){drag=null;sm.handlePointerUp();}
-   if(win.isVisible())win.hide();
-   return;
+   if(!hostHideTimer&&win.isVisible()){
+    const target=win;
+    hostHideTimer=setTimeout(()=>{
+     hostHideTimer=null;
+     if(win!==target||target.isDestroyed()||drag||!settings.get("hostWindowOnly"))return;
+     const current=foreground.state;
+     const bounds=current.bounds&&screen.screenToDipRect(null,current.bounds);
+     if(!hostPlacement({...current,bounds},settings.get("scale"))){
+      hostArea=null;hostLayout=null;target.hide();publish();
+     }
+    },250);
+   }
+   return false;
   }
+  cancelHostHide();
 
   // Host is available - show widget and update position
   hostArea=state.bounds;displayScale=placement.scale;artShift=placement.artShift;
@@ -50,22 +110,11 @@ else{
   facing=placement.visualX+displayScale/2<hostArea.x+hostArea.width/2?"left":"right";
   const nextLayout=JSON.stringify([state.hostId,state.restoreGeneration,displayScale,hostArea.width,hostArea.height,settings.get("hostOffsetX"),settings.get("hostOffsetY"),settings.get("hostDock")]);
   const nativeTranslation=state.nativeFollowing&&previousArea&&hostLayout===nextLayout;
-  const layoutChanged=hostLayout!==nextLayout;
   hostLayout=nextLayout;
   // Native geometry can already be newer than this IPC report; never replay a translation.
   if(!nativeTranslation){const old=win.getBounds();if(Object.keys(placement.bounds).some(key=>Math.abs(old[key]-placement.bounds[key])>2))win.setBounds(placement.bounds);}
 
-  // Ensure widget is visible when host is available
-  if(!win.isVisible()){
-   win.showInactive();
-   // After restore, trigger compositor refresh to avoid blank rendering - optimized delay
-   if(layoutChanged)setTimeout(()=>{
-     if(win&&!win.isDestroyed()){
-       win.webContents.send('widget:preload-frames');
-       win.webContents.invalidate();
-     }
-   },50);
-  }
+  if(!win.isVisible())win.showInactive();
   return !nativeTranslation;
  }
  function show(){
@@ -78,26 +127,48 @@ else{
   win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});
  }
  function apply(partial){
-  const allowed=["scale","alwaysOnTop","reducedMotion","sound","volume","soundSet","bubbleOn","turnCostOn","turnCostDurationMs","clickThrough","snap","bubblePage","manualQuota","manualPercent","manualWeeklyPercent","hostWindowOnly","easterEggs"];
-  const oldScale=settings.get("scale"),oldHostOnly=settings.get("hostWindowOnly");
+  const allowed=["scale","alwaysOnTop","reducedMotion","sound","volume","soundSet","bubbleOn","turnCostOn","turnCostDurationMs","clickThrough","snap","bubblePage","manualQuota","manualPercent","manualWeeklyPercent","hostWindowOnly","easterEggs","ignoreGithubUpdates","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
+  const oldScale=settings.get("scale"),oldHostOnly=settings.get("hostWindowOnly"),oldIgnoreUpdates=settings.get("ignoreGithubUpdates");
   if(!oldHostOnly&&partial?.hostWindowOnly===true&&win){const pos=win.getBounds();settings.update({x:pos.x,y:pos.y});}
-  settings.update(Object.fromEntries(Object.entries(partial||{}).filter(([k])=>allowed.includes(k))));
+  const changes=Object.fromEntries(Object.entries(partial||{}).filter(([key])=>allowed.includes(key)));
+  settings.update(changes);
+  screenChat.configure(settings.getAll());
+  if(Object.keys(changes).every(key=>["bubblePage","bubbleOn","ignoreGithubUpdates"].includes(key))){
+   if(oldIgnoreUpdates&&!settings.get("ignoreGithubUpdates"))void refreshRelease();
+   publish();updateMenu();return snapshot();
+  }
   syncQuotaState();
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());else foreground.stop();
   if(win){if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly)){const old=win.getBounds(),dim=bounds();const pos=oldHostOnly?safePosition(settings.get("x"),settings.get("y"),dim.width,dim.height):safePosition(old.x+old.width-dim.width,old.y+old.height-dim.height,dim.width,dim.height);win.setBounds({...pos,...dim});}win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});syncVisibility();}
   audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));publish();updateMenu();return snapshot();
  }
- function openSettings(){
-  if(panel&&!panel.isDestroyed()){panel.show();panel.focus();return;}
-  panel=new BrowserWindow({width:540,height:740,minWidth:480,minHeight:600,autoHideMenuBar:true,title:"喵言喵语 · 设置",backgroundColor:"#f6f4fb",webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true}});
-  panel.loadFile(path.join(__dirname,"../renderer/settings.html"));panel.on("closed",()=>panel=null);
+ function openSettings(tab="widget"){
+  if(!panel||panel.isDestroyed()){
+   panel=new BrowserWindow({width:1080,height:870,minWidth:820,minHeight:650,autoHideMenuBar:true,title:"Gemini 星语 · 壁纸与挂件",backgroundColor:"#f6f4fb",webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+   panel.on("closed",()=>{panel=null;panelTab=null;});
+   panel.webContents.setWindowOpenHandler(()=>({action:"deny"}));
+   panel.webContents.on("will-navigate",event=>event.preventDefault());
+  }
+  if(panelTab!==tab){
+   panelTab=tab;
+   const page=tab==="skin"?"../../../Antigravity-Dream-Skin/src/renderer/index.html":"../renderer/settings.html";
+   panel.loadFile(path.resolve(__dirname,page)).catch(()=>{});
+  }
+  panel.show();panel.focus();
  }
  function reset(){if(settings.get("hostWindowOnly")){settings.update({hostOffsetX:18,hostOffsetY:18,hostDock:""});syncVisibility();publish();return;}const dim=bounds(),pos=safePosition(null,null,dim.width,dim.height);win.setBounds({...pos,...dim});settings.update(pos);show();}
  function recall(){show();if(settings.get("hostWindowOnly")&&!win.isVisible())openSettings();}
+ const suiteLauncher=path.resolve(__dirname,"../../../tools/local-integration/AntigravitySuite.exe");
+ function launchSuite(){
+  const env={...process.env};
+  delete env.ELECTRON_RUN_AS_NODE;
+  require("node:child_process").execFile(suiteLauncher,{env,windowsHide:true},error=>{if(error)console.warn("无法启动 Antigravity 星语套件",error.message);});
+ }
  function updateMenu(){
   if(!tray)return;
-  tray.setContextMenu(Menu.buildFromTemplate([{label:"喵言喵语 · Gemini 桌宠",enabled:false},{label:"显示 / 唤回挂件",click:recall},{label:"重启挂件",click:()=>{app.relaunch();app.quit();}},{label:"设置与数据来源",click:openSettings},{type:"separator"},
+  tray.setContextMenu(Menu.buildFromTemplate([{label:"喵言喵语 · Gemini 桌宠",enabled:false},{label:"显示 / 唤回挂件",click:recall},{label:"启动或切回 Antigravity",visible:require("node:fs").existsSync(suiteLauncher),click:launchSuite},{label:"重启挂件",click:()=>{app.relaunch();app.quit();}},{label:"壁纸与挂件设置",click:()=>openSettings(panelTab||"skin")},{label:"关闭皮肤并恢复原样",click:()=>dream.setEnabled(false)},{type:"separator"},
   {label:"仅在 Antigravity 窗口内显示",type:"checkbox",checked:settings.get("hostWindowOnly"),click:()=>apply({hostWindowOnly:!settings.get("hostWindowOnly")})},
+  {label:"画面陪伴互动",type:"checkbox",checked:settings.get("screenChat"),click:()=>apply({screenChat:!settings.get("screenChat")})},
   {label:"显示气泡",type:"checkbox",checked:settings.get("bubbleOn"),click:()=>apply({bubbleOn:!settings.get("bubbleOn")})},
   {label:"桌面模式始终置顶",type:"checkbox",enabled:!settings.get("hostWindowOnly"),checked:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),click:()=>apply({alwaysOnTop:!settings.get("alwaysOnTop")})},
   {label:"鼠标穿透 · Ctrl+Alt+Shift+G 恢复",type:"checkbox",checked:settings.get("clickThrough"),click:()=>apply({clickThrough:!settings.get("clickThrough")})},
@@ -118,18 +189,52 @@ else{
  function trusted(e){return[win,panel].some(w=>w&&!w.isDestroyed()&&e.sender===w.webContents);}
  ipcMain.handle("widget:get",e=>trusted(e)?snapshot():null);
  ipcMain.handle("widget:settings",(e,v)=>trusted(e)?apply(v):null);
+ ipcMain.handle("widget:screen-reply",async(e,text)=>{
+  if(!trusted(e)||typeof text!=="string")return{ok:false,error:"无效的回复内容"};
+  const clean=text.trim().slice(0,160);
+  if(!clean)return{ok:false,error:"先写一句话吧"};
+  const ok=await screenChat.run(clean);
+  return{ok,error:ok?"":(screenChat.state.error||"暂时没能接上这句话")};
+ });
  ipcMain.on("widget:command",(e,command)=>{
   if(!trusted(e))return;
+  if(command==="screen-toggle"){apply({screenChat:!settings.get("screenChat")});return;}
+  if(command==="screen-login"&&e.sender===panel?.webContents){
+   const cli=locateCli();
+   if(cli)void shell.openPath(cli).then(error=>{screenConnection=error||"已打开官方 CLI。完成 Google 登录后，点击「测试模型连接」。";publish();});
+   else{screenConnection="请先安装官方 Antigravity CLI";publish();void shell.openExternal("https://antigravity.google/download");}
+   return;
+  }
+  if(command==="screen-test"&&e.sender===panel?.webContents){void testScreenConnection();return;}
+  if(command==="screen-dismiss"){screenChat.dismiss();return;}
+  if(command==="screen-now"){void screenChat.run("",{reason:"manual",forceFresh:true});return;}
+  if(command==="screen-clear-memory"&&e.sender===panel?.webContents){void screenChat.clearMemory();return;}
   if(command==="settings")openSettings();
+  else if(command==="tab-widget"&&e.sender===panel?.webContents)openSettings("widget");
+  else if(command==="tab-skin"&&e.sender===panel?.webContents)openSettings("skin");
   else if(command==="menu")tray?.popUpContextMenu();
   else if(command==="quit")app.quit();
   else if(command==="reset")reset();
   else if(command==="dock-left")dock("left");else if(command==="dock-right")dock("right");
   else if(command==="show-bubble")apply({bubbleOn:true});
   else if(command==="preview-reaction")send("widget:reaction",{});
+  else if(command==="github-release"&&update)shell.openExternal(update.url).catch(()=>{});
   else if(command==="quota-refresh")quotaAdapter.openNativeQuota().catch(()=>{});
   else if(command==="refresh"){adapter.scan();quotaAdapter.tick();publish();}
  });
+ async function testScreenConnection(){
+  if(screenTesting)return;
+  screenTesting=true;screenConnection="正在测试 Gemini 4 Hydrogen…";publish();
+  try{
+   const width=80,height=48,bitmap=Buffer.alloc(width*height*4);
+   for(let i=0;i<bitmap.length;i+=4){bitmap[i]=60;bitmap[i+1]=205;bitmap[i+2]=65;bitmap[i+3]=255;}
+   const image=nativeImage.createFromBitmap(bitmap,{width,height}).toJPEG(80);
+   const reply=await askAntigravity({image,text:"这是合成测试图。只回答画面里的主颜色，不调用工具。"});
+   if(!/绿|green/i.test(reply))throw Error("已响应，但未通过图片识别测试");
+   screenConnection="Gemini 4 Hydrogen 已连接，图片识别通过";
+  }catch(error){screenConnection=String(error.message).slice(0,160);}
+  finally{screenTesting=false;publish();}
+ }
  function dragMove(point){
   if(!drag||!win)return;const p=point||drag.last,dx=p.x-drag.point.x,dy=p.y-drag.point.y;
   drag.last=p;if(!drag.moved&&Math.hypot(dx,dy)<=8)return;
@@ -166,21 +271,40 @@ else{
  });
  ipcMain.on("widget:hit",(e,interactive)=>{if(trusted(e)&&win&&!drag)win.setIgnoreMouseEvents(settings.get("clickThrough")||interactive!==true,{forward:true});});
  ipcMain.handle("widget:audio",(e,type)=>trusted(e)&&["press","release"].includes(type)?audio.getAudioFile(type):null);
+ quotaAdapter.on("refreshing",publish);
  quotaAdapter.on("change",()=>{syncQuotaState();publish();});
  sm.subscribe(publish);
  foreground.on("change",()=>{if(syncVisibility()!==false)publish();});
  adapter.on("turnDone",step=>{
   const recorded=ledger.recordStep(step);
   running.delete(step.sessionId+":"+step.step_index);
-  if(!step.historical){sm.setPersistentState(running.size?"thinking":"idle");syncQuotaState();}
+  if(!step.historical){
+   consecutiveErrors=0;lastStepEvent="done";lastStepAt=Date.now();
+   sm.setPersistentState(running.size?"thinking":"idle");syncQuotaState();
+   if(running.size===0)screenChat.notifyActivity("step-settled");
+  }
   if(recorded){clearTimeout(saveTimer);saveTimer=setTimeout(()=>ledger.save(),1000);if(!step.historical&&!recorded.updated){sm.handleTurnSuccess();send("widget:step",recorded);}}
  });
- adapter.on("turnRunning",s=>{if(!s.historical){running.add(s.sessionId+":"+s.stepIndex);sm.setPersistentState("thinking");}});
- adapter.on("turnError",s=>{running.delete(s.sessionId+":"+s.stepIndex);if(!s.historical)sm.setPersistentState("error");});
+ adapter.on("turnRunning",s=>{if(!s.historical){lastStepEvent="running";lastStepAt=Date.now();running.add(s.sessionId+":"+s.stepIndex);sm.setPersistentState("thinking");}});
+ adapter.on("turnError",s=>{running.delete(s.sessionId+":"+s.stepIndex);if(!s.historical){consecutiveErrors++;lastStepEvent="error";lastStepAt=Date.now();sm.setPersistentState("error");if(consecutiveErrors>=2)screenChat.notifyActivity("error-streak");}});
  adapter.on("status",status=>{source=status;if(!status.online)sm.setPersistentState("offline");else if(sm.persistentState==="offline")sm.setPersistentState(running.size?"thinking":"idle");syncQuotaState();publish();});
- app.on("second-instance",(_event,args)=>{if(args.includes("--quit"))app.quit();else if(!args.includes("--background"))recall();});
+ app.on("second-instance",(_event,args)=>{
+  if(args.includes("--quit")){app.quit();return;}
+  if(args.includes("--enable")||args.includes("--disable"))void dream.setEnabled(args.includes("--enable"));
+  if(args.includes("--wallpaper-settings"))openSettings("skin");
+  else if(!args.includes("--background"))recall();
+ });
+ async function refreshRelease(){
+  if(quitting||settings.get("ignoreGithubUpdates"))return;
+  try{
+   const next=await checkRelease(version);
+   if(!quitting&&(next?.version!==update?.version)){update=next;publish();}
+  }catch{}
+ }
  app.whenReady().then(()=>{
-  createWindow();tray=new Tray(nativeImage.createFromPath(path.join(__dirname,"../../assets/character-packs/gemini-star-v1/frames/idle.png")).resize({width:24,height:24}));
+  void purgeScreenCaptures();screenshotCleanupTimer=setInterval(purgeScreenCaptures,10*60*1000);
+  void refreshRelease();updateTimer=setInterval(refreshRelease,6*60*60*1000);
+  createWindow();screenChat.configure(settings.getAll());void screenChat.refreshMemoryStats();if(process.argv.includes("--wallpaper-settings"))openSettings("skin");tray=new Tray(nativeImage.createFromPath(path.join(__dirname,"../../assets/character-packs/gemini-star-v1/frames/idle.png")).resize({width:24,height:24}));
   tray.setToolTip("喵言喵语 · Antigravity");tray.on("double-click",recall);updateMenu();
   globalShortcut.register("CommandOrControl+Alt+G",recall);globalShortcut.register("CommandOrControl+Alt+Shift+G",()=>{apply({clickThrough:false});recall();});
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());
@@ -219,7 +343,7 @@ else{
   screen.on("display-removed",reset);
   screen.on("display-metrics-changed",()=>{if(settings.get("hostWindowOnly")){syncVisibility();publish();}});
  });
- app.on("before-quit",()=>{quitting=true;clearInterval(visualTimer);clearInterval(uptimeCheckTimer);clearInterval(recoveryTimer);clearInterval(dragTimer);hostGuard?.stop();foreground.stop();adapter.stop();quotaAdapter.stop();sm.destroy();clearTimeout(saveTimer);ledger.save();globalShortcut.unregisterAll();tray?.destroy();});
+ app.on("before-quit",event=>{if(event.defaultPrevented)return;quitting=true;cancelHostHide();clearInterval(screenshotCleanupTimer);screenChat.stop();clearInterval(updateTimer);clearInterval(visualTimer);clearInterval(uptimeCheckTimer);clearInterval(recoveryTimer);clearInterval(dragTimer);hostGuard?.stop();foreground.stop();adapter.stop();quotaAdapter.stop();sm.destroy();clearTimeout(saveTimer);ledger.save();globalShortcut.unregisterAll();tray?.destroy();});
  app.on("window-all-closed",()=>{if(!tray)app.quit();});
 }
 

@@ -9,3 +9,8 @@
 - **Gemini 角色与壁纸**：见 ASSETS.md。ZipZipPipe 参考署名、AI 生成、第三方权利与软件许可分开；不授予 Google/Gemini 商标权，不代表与 Google 有关联。
 
 第三方许可文件的范围以各自原文为准；上游通知包含的资源列表不等于本仓库的实际资源列表。
+
+## 读屏对话参考与许可
+
+- 记忆实现使用 SparkBubble 的 agy-soul，源码固定于 ab453f870a4c150fe572d3f349fa3b9547bfb898，MIT 许可见挂件源码的 agy-soul 目录。
+- DesktopGeminiGirl 用于参考截屏、主动评论与调用 Antigravity 的流程。截屏由 Electron 实现，模型通过 Google 官方 ACP 接入。

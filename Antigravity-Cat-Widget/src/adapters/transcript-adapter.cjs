@@ -14,10 +14,10 @@ class TranscriptAdapter extends EventEmitter{
     const b=Buffer.alloc(Math.min(262144,stat.size-c.offset,budget)),n=fs.readSync(fd,b,0,b.length,c.offset);if(!n)break;c.offset+=n;budget-=n;c.pending=Buffer.concat([c.pending,b.subarray(0,n)]);
     let end;while((end=c.pending.indexOf(10))>=0){
      const line=c.pending.subarray(0,end);c.pending=c.pending.subarray(end+1);if(c.discarding){c.discarding=false;continue;}if(line.length>4194304)continue;let s;try{s=JSON.parse(line.toString("utf8"));}catch{continue;}
-     if(!Number.isSafeInteger(s.step_index)||s.source!=="MODEL"||s.type!=="PLANNER_RESPONSE")continue;const signature=[s.status,s.input_tokens,s.cache_read_tokens,s.output_tokens].join("|");if(c.seen.get(s.step_index)===signature)continue;c.seen.set(s.step_index,signature);
+     if(!Number.isSafeInteger(s.step_index)||s.source!=="MODEL"||s.type!=="PLANNER_RESPONSE")continue;const signature=[s.status,s.input_tokens,s.cache_read_tokens,s.output_tokens,s.model].join("|");if(c.seen.get(s.step_index)===signature)continue;c.seen.set(s.step_index,signature);
      const sessionId=path.basename(path.resolve(file,"../../.."));
      if(c.seen.size>10000)c.seen.delete(c.seen.keys().next().value);
-     const event={sessionId,step_index:s.step_index,created_at:s.created_at,status:s.status,source:s.source,type:s.type,input_tokens:s.input_tokens??null,cache_read_tokens:s.cache_read_tokens??null,output_tokens:s.output_tokens??null,historical:c.offset-c.pending.length<=c.baselineSize};
+     const event={sessionId,model:s.model,step_index:s.step_index,created_at:s.created_at,status:s.status,source:s.source,type:s.type,input_tokens:s.input_tokens??null,cache_read_tokens:s.cache_read_tokens??null,output_tokens:s.output_tokens??null,historical:c.offset-c.pending.length<=c.baselineSize};
      if(s.source==="MODEL"&&s.type==="PLANNER_RESPONSE"){this.emit("step",event);if(s.status==="DONE")this.emit("turnDone",event);else if(s.status==="ERROR")this.emit("turnError",{sessionId,stepIndex:s.step_index,historical:event.historical});else if(s.status==="RUNNING")this.emit("turnRunning",{sessionId,stepIndex:s.step_index,historical:event.historical});}
     }if(c.pending.length>4194304){c.pending=Buffer.alloc(0);c.discarding=true;}
    }}finally{fs.closeSync(fd);}

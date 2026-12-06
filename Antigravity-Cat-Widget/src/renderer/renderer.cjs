@@ -1,10 +1,20 @@
 (async()=>{
  const api=window.widgetApi,$=id=>document.getElementById(id),mascot=$("mascot");
+ let lastStepNotice=-Infinity;
  let snapshot,selected="quota",closed=true,temporary=null,timeout,pointer=null,gesture=0,currentSound=null,petAt=0,hoverCount=0,hoverTime=0,hit=null;
- let personality,talkState,talkLine,eggTimer,autoHide,hideAnimation,lastBubbleOpen=null;
- function armBubble(){clearTimeout(autoHide);if(!closed)autoHide=setTimeout(()=>{closed=true;render();},6500);}
+ let dismissedVersion,screenTurn,screenTimer,suppressedScreenTurn,manualBubble=false,manualScan=false,scanFeedbackTimer;
+ let personality,talkState,talkLine,eggTimer,cueTimer,autoHide,hideAnimation,lastBubbleOpen=null;
+ function armBubble(){
+  clearTimeout(autoHide);
+  if(closed)return;
+  autoHide=setTimeout(()=>{
+   if($("bubble").matches(":hover")||($("bubble").contains(document.activeElement)&&document.activeElement.matches(":focus-visible"))){armBubble();return;}
+   closed=true;render();
+  },6500);
+ }
  function bubbleVisibility(open){const bubble=$("bubble");if(lastBubbleOpen===open)return;lastBubbleOpen=open;clearTimeout(hideAnimation);bubble.inert=!open;bubble.setAttribute("aria-hidden",String(!open));if(open){bubble.hidden=false;void bubble.offsetWidth;requestAnimationFrame(()=>{if(lastBubbleOpen)bubble.dataset.open="true";});}else{bubble.dataset.open="false";hideAnimation=setTimeout(()=>{if(!lastBubbleOpen)bubble.hidden=true;},snapshot?.settings.reducedMotion?0:180);}}
  function stopReaction(){clearTimeout(eggTimer);if(mascot.dataset.expression){delete mascot.dataset.expression;talkState=null;}}
+ const compact=v=>Number.isFinite(v)?new Intl.NumberFormat("zh-CN",{notation:"compact",maximumFractionDigits:1}).format(v):"—";
  const pages=["quota","talk","today","latest"],format=v=>typeof v==="number"?v.toLocaleString():"—";
  function stopSound(){gesture++;if(currentSound){currentSound.pause();currentSound.currentTime=0;currentSound=null;}}
  async function play(kind){
@@ -12,11 +22,123 @@
   const payload=await api.audio(kind);if(token!==gesture||!payload||!snapshot.settings.sound)return;
   currentSound=new Audio(payload.url);currentSound.volume=payload.effectiveVolume;currentSound.play().catch(()=>{});
  }
+ $("screen-toggle").onclick=()=>api.command("screen-toggle");
+ function armScreenTimer(delayMs=22000){
+  clearTimeout(screenTimer);
+  if(!snapshot?.screenChat?.turn)return;
+  screenTimer=setTimeout(()=>{
+   const sb=$("screen-bubble");
+   const busy=snapshot?.screenChat?.status==="working"||!$("screen-reply-form").hidden||sb.matches(":hover")||(sb.contains(document.activeElement)&&document.activeElement.matches(":focus-visible"));
+   if(busy){armScreenTimer(4500);return;}
+   api.command("screen-dismiss");
+  },delayMs);
+ }
+ async function submitScreenReply(raw){
+  const text=String(raw||"").trim();
+  if(!text||snapshot?.screenChat?.status==="working")return;
+  clearTimeout(screenTimer);
+  const res=await api.screenReply(text);
+  if(res?.ok){
+   $("screen-reply-form").hidden=true;
+   $("screen-reply-toggle").setAttribute("aria-expanded","false");
+   $("screen-reply-input").value="";
+  }else armScreenTimer(12000);
+ }
+ $("screen-close").onclick=()=>api.command("screen-dismiss");
+ $("screen-reply-toggle").onclick=()=>{
+  const form=$("screen-reply-form"),opening=form.hidden;
+  form.hidden=!opening;
+  $("screen-reply-toggle").setAttribute("aria-expanded",String(opening));
+  if(opening)$("screen-reply-input").focus();
+  armScreenTimer();
+ };
+ $("screen-reply-form").onsubmit=e=>{e.preventDefault();void submitScreenReply($("screen-reply-input").value);};
+ $("screen-reply-input").addEventListener("keydown",e=>{if(e.key==="Escape"){$("screen-reply-form").hidden=true;$("screen-reply-toggle").setAttribute("aria-expanded","false");armScreenTimer();}});
+ $("screen-quick-replies").addEventListener("click",e=>{const b=e.target.closest("button[data-reply]");if(b)void submitScreenReply(b.dataset.reply);});
+ for(const evt of ["pointerenter","focusin"])$("screen-bubble").addEventListener(evt,()=>armScreenTimer());
+ for(const evt of ["pointerleave","focusout"])$("screen-bubble").addEventListener(evt,()=>requestAnimationFrame(()=>armScreenTimer()));
+ $("screen-now-widget").onclick=()=>{
+  manualBubble=false;manualScan=true;clearTimeout(scanFeedbackTimer);
+  $("screen-now-widget").animate([{background:"#ac88ed",color:"#fff"},{background:"#e3d4fb",color:"#664390"}],{duration:500});
+  $("screen-now-widget").dataset.scanning="true";
+  showScanFeedback("等一下，本喵瞄一眼…");
+  api.command("screen-now");
+ };
+ function showScanFeedback(text){
+  const bubble=$("screen-bubble");
+  bubble.dataset.feedback="true";bubble.hidden=false;$("screen-line").textContent=text;
+  bubbleVisibility(false);$("bubble").hidden=true;
+ }
+ function renderScreen(){
+  const state=snapshot.screenChat,turn=state?.turn;
+  const toggle=$("screen-toggle"),enabled=snapshot.settings.screenChat;
+  $("screen-now-widget").disabled=!enabled||state?.status==="working";
+  $("screen-now-widget").dataset.scanning=String(manualScan&&state?.status==="working");
+  toggle.setAttribute("aria-pressed",String(enabled));
+  toggle.title=enabled?"关闭画面陪伴互动":"开启画面陪伴互动";
+  toggle.setAttribute("aria-label",toggle.title);
+  if(closed)manualBubble=false;
+  if(manualScan&&!manualBubble&&(!turn||state.status==="working")){
+   const feedback={working:"等一下，本喵瞄一眼…",quiet:"本喵没找到值得接话的细节","frame-changed":"画面换了，本喵先不打岔",unchanged:"画面变化不大",error:state.error||"读屏失败",missing:"没有找到 Antigravity CLI","no-screen":"本喵没看到 Antigravity 窗口，打开它再试试","quota-paused":"额度太低，读屏已暂停",off:"自动读屏已关闭"}[state?.status]||"等一下，本喵瞄一眼…";
+   showScanFeedback(feedback);
+   if(state?.status!=="working"&&feedback!=="等一下，本喵瞄一眼…"&&!scanFeedbackTimer)scanFeedbackTimer=setTimeout(()=>{scanFeedbackTimer=null;manualScan=false;render();},4500);
+   return true;
+  }
+  if(turn&&state.status==="ready"){manualScan=false;clearTimeout(scanFeedbackTimer);scanFeedbackTimer=null;}
+  delete $("screen-bubble").dataset.feedback;
+  if(turn&&(pointer||(manualBubble&&snapshot.settings.bubbleOn))){
+   if(suppressedScreenTurn!==turn.id){
+    suppressedScreenTurn=turn.id;
+    api.command("screen-dismiss");
+   }
+   $("screen-bubble").hidden=true;
+   clearTimeout(screenTimer);
+   return false;
+  }
+  $("screen-bubble").hidden=!turn;
+  if(!turn){clearTimeout(screenTimer);screenTurn=null;$("screen-reply-form").hidden=true;$("screen-reply-toggle").setAttribute("aria-expanded","false");$("screen-reply-input").value="";$("screen-reply-note").hidden=true;return false;}
+  const {settings,quotaWindows}=snapshot;
+  for(const [id,value] of [["five",settings.manualQuota?settings.manualPercent:quotaWindows?.fiveHour],["week",settings.manualQuota?settings.manualWeeklyPercent:quotaWindows?.weekly]]){
+   const meter=$("screen-quota-"+id),known=Number.isFinite(value);
+   meter.toggleAttribute("data-unknown",!known);
+   meter.value=known?value:0;
+   meter.setAttribute("aria-valuetext",known?Math.round(value)+"%"+(settings.manualQuota?"，手动记录":quotaWindows?.cached||quotaWindows?.stale?"，缓存":""):"未知");
+   $("screen-quota-"+id+"-label").textContent=known?Math.round(value)+"%":"—";
+  }
+  const line=$("screen-line");
+  line.textContent=turn.text;
+  const length=Array.from(turn.text).length;
+  line.style.fontSize=(length<=18?19:length<=30?17:15.5)+"px";
+  const working=state?.status==="working";
+  const note=$("screen-reply-note");
+  const noteText=working?"正在想怎么接你这句话…":state?.error||"";
+  note.hidden=!noteText;note.textContent=noteText;
+  $("screen-reply-toggle").disabled=working;$("screen-reply-input").disabled=working;$("screen-reply-send").disabled=working;
+  $("screen-quick-replies").querySelectorAll("button").forEach(b=>b.disabled=working);
+  if(turn.id!==screenTurn){
+   screenTurn=turn.id;
+   const replies=Array.isArray(turn.quickReplies)?turn.quickReplies.slice(0,2):[];
+   $("screen-quick-replies").replaceChildren(...replies.map(label=>{const b=document.createElement("button");b.type="button";b.dataset.reply=label;b.textContent=label;return b;}));
+   $("screen-reply-form").hidden=true;$("screen-reply-toggle").setAttribute("aria-expanded","false");$("screen-reply-input").value="";
+   if(turn.cue&&["idle","offline","pressed","release"].includes(snapshot.state)&&!pointer)applyStickerCue(turn.cue,4200);
+   armScreenTimer();
+  }
+  return true;
+ }
+
  function render(){
   if(!snapshot)return;const s=snapshot.settings,l=snapshot.ledger;
-  mascot.style.setProperty("--agy-width",(snapshot.displayScale||s.scale)+"px");mascot.style.setProperty("--agy-shift",(snapshot.artShift||0)+"px");mascot.dataset.state=snapshot.state;mascot.dataset.dock=snapshot.dockSide||"";mascot.dataset.facing=snapshot.facing||"left";mascot.dataset.reducedMotion=String(s.reducedMotion);
-  bubbleVisibility(!closed&&s.bubbleOn);for(const id of ["quota","value","detail"])$(id).hidden=true;
-  $("title").textContent="Gemini Models";$("meta").textContent="";$("page").textContent=(pages.indexOf(selected)+1)+" / 4";
+  const size=snapshot.displayScale||s.scale;mascot.style.setProperty("--agy-width",size+"px");mascot.style.setProperty("--bubble-scale",size/220);mascot.style.setProperty("--agy-shift",(snapshot.artShift||0)+"px");mascot.dataset.state=snapshot.state;mascot.dataset.dock=snapshot.dockSide||"";mascot.dataset.facing=snapshot.facing||"left";mascot.dataset.reducedMotion=String(s.reducedMotion);
+  const update=snapshot.update;
+  $("update-note").hidden=!update||s.ignoreGithubUpdates||dismissedVersion===update.version;
+  if(update)$("update-version").textContent="GitHub 新版本 v"+update.version;
+  const screenOpen=renderScreen();bubbleVisibility(!closed&&s.bubbleOn&&$("update-note").hidden&&!screenOpen);if(screenOpen)$("bubble").hidden=true;for(const id of ["quota","value","detail","history"])$(id).hidden=true;
+  $("value").removeAttribute("title");$("title").textContent="Gemini Models";$("meta").textContent="";$("page").textContent=(pages.indexOf(selected)+1)+" / 4";
+  $("bubble").dataset.page=temporary?"notice":selected;
+  $("value").classList.toggle("agy-phrase",!temporary&&selected==="talk");
+  const quota=snapshot.quotaWindows;
+  $("refresh-quota").disabled=s.manualQuota;
+  $("refresh-quota").setAttribute("aria-busy",String(quota?.status==="querying"));
   if(temporary){$("title").textContent=temporary.title;$("value").hidden=false;$("value").textContent=temporary.body;$("detail").hidden=!temporary.detail;$("detail").textContent=temporary.detail||"";$("meta").textContent=temporary.meta||"";return;}
   if(selected==="quota"){
    $("quota").hidden=false;
@@ -28,28 +150,116 @@
     $("percent"+suffix).dataset.level=$("track"+suffix).dataset.level;
     if(known)$("track"+suffix).setAttribute("aria-valuenow",value);else $("track"+suffix).removeAttribute("aria-valuenow");
    }
-   $("caption").textContent=s.manualQuota?"手动记录":snapshot.quotaWindows?.stale?"上次读取 · 待更新":snapshot.quotaWindows?.cached?"上次读取":"";
+   const known=[quota?.fiveHour,quota?.weekly].some(v=>typeof v==="number");
+   const at=quota?.fetchedAt??quota?.observedAt;
+   const status=quota?.status==="querying"?"正在刷新…":known?(quota?.stale?"缓存 · 待更新":quota?.cached?"缓存":"剩余额度"):"暂未读取额度";
+   const time=known&&at?new Date(at).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"}):"";
+   $("caption").textContent=s.manualQuota?"手动记录 · 剩余":time?status+" · "+(quota.fetchedAt?"宿主更新 ":"本机读取 ")+time:status;
    $("meta").textContent="";
   }else if(selected==="today"){
-   $("title").textContent="今日用量 · 本机";$("value").hidden=false;$("value").textContent=format(l.todayTokens.total);$("detail").hidden=false;
-   $("detail").textContent="输入 "+format(l.todayTokens.prompt)+" · 缓存 "+format(l.todayTokens.cache)+" · 输出 "+format(l.todayTokens.output);
+   $("title").textContent="今日用量 · 本机";$("value").hidden=false;$("value").textContent=compact(l.todayTokens.total);$("value").title=format(l.todayTokens.total);$("detail").hidden=false;
+   $("detail").textContent="输入 "+compact(l.todayTokens.prompt)+" · 缓存 "+compact(l.todayTokens.cache)+" · 输出 "+compact(l.todayTokens.output);
    $("meta").textContent=l.todaySteps+" 个模型步骤 · "+(l.partial?"部分字段缺失":snapshot.source.coverage||"只读日志");
   }else if(selected==="latest"){
-   const r=l.latest;$("title").textContent="最近模型步骤";$("value").hidden=false;$("value").textContent=format(r?.tokens.total);$("detail").hidden=false;$("detail").textContent=r?"输入 "+format(r.tokens.input)+" · 输出 "+format(r.tokens.output):"尚无数值记录";
-   $("meta").textContent=r?"本机记录 · 费用 —（无价格来源）":"等待真实会话记录";
-  }else{$("title").textContent="喵言喵语";$("value").hidden=false;$("value").classList.add("agy-phrase");if(talkState!==(snapshot.persistentState||snapshot.state)){talkState=snapshot.persistentState||snapshot.state;talkLine=personality.say(talkState==="offline"?"idle":talkState);}$("value").textContent=talkLine;$("meta").textContent="点点本喵，再聊一句";}
-  if(selected!=="talk")$("value").classList.remove("agy-phrase");
+   const r=l.latest,context=r?.tokens.total;
+   const estimatedLimit=/gemini|orchestrator/i.test(r?.model||"")?1048576:null;
+   $("title").textContent="近 15 天用量";
+   $("history").hidden=false;
+   const chart=$("token-chart"),signature=JSON.stringify(l.activity);
+   if(chart.dataset.signature!==signature){chart.innerHTML=window.renderDailyTokenChart(l.activity);chart.dataset.signature=signature;}
+   $("token-context").textContent="最近步骤上下文 · "+compact(context)+(estimatedLimit&&context!==null?" / "+compact(estimatedLimit)+"（估）":"");
+  }else{$("title").textContent="喵言喵语";$("value").hidden=false;if(!talkLine||(!mascot.dataset.expression&&talkState!==(snapshot.persistentState||snapshot.state)))nextLine();$("value").textContent=talkLine;$("value").style.setProperty("--talk-font",(talkLine.length>27?16:talkLine.length>19?18:22)+"px");$("meta").textContent="点气泡换句 · 点挂件看额度";}
  }
  function message(title,body,detail="",ms=4500,meta=""){clearTimeout(timeout);temporary={title,body,detail,meta};closed=false;render();if(ms>0)timeout=setTimeout(()=>{temporary=null;render();},ms);}
- function select(delta){armBubble();clearTimeout(timeout);temporary=null;closed=false;selected=pages[(pages.indexOf(selected)+delta+pages.length)%pages.length];api.save({bubblePage:selected});render();}
- $("prev").onclick=()=>select(-1);$("next").onclick=()=>select(1);$("close").onclick=()=>{clearTimeout(autoHide);closed=true;render();};$("toggle").onclick=()=>{closed=!closed;if(!snapshot.settings.bubbleOn)api.save({bubbleOn:true});armBubble();render();};$("settings").onclick=()=>api.command("settings");
+ function select(delta){clearTimeout(timeout);temporary=null;closed=false;armBubble();selected=pages[(pages.indexOf(selected)+delta+pages.length)%pages.length];if(selected==="talk")chooseTalk();else stopCue();api.save({bubblePage:selected});render();}
+ $("prev").onclick=event=>{if(event.detail)event.currentTarget.blur();select(-1);};$("next").onclick=event=>{if(event.detail)event.currentTarget.blur();select(1);};$("toggle").onclick=()=>{closed=!closed;manualBubble=!closed;if(!snapshot.settings.bubbleOn)api.save({bubbleOn:true});armBubble();render();};$("settings").onclick=()=>api.command("settings");
  window.addEventListener("contextmenu",e=>{e.preventDefault();api.command("menu");});
- $("bubble").addEventListener("pointerenter",()=>clearTimeout(autoHide));$("bubble").addEventListener("pointerleave",armBubble);
+ const bubble=$("bubble");
+ bubble.addEventListener("pointerenter",armBubble);
+ bubble.addEventListener("pointerleave",()=>requestAnimationFrame(armBubble));
+ bubble.addEventListener("focusin",armBubble);
+ bubble.addEventListener("focusout",()=>requestAnimationFrame(armBubble));
+ bubble.addEventListener("click",event=>{
+  if(closed||event.target.closest("button,nav"))return;
+  if(temporary){
+   clearTimeout(timeout);temporary=null;selected="talk";chooseTalk();armBubble();render();
+   api.save({bubblePage:selected});return;
+  }
+  if(selected==="quota")select(1);
+  else if(selected==="talk"){armBubble();chooseTalk();render();}
+ });
+ function spinRefresh(){
+  if(snapshot.settings.reducedMotion||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
+  const icon=$("refresh-quota").firstElementChild;
+  icon.getAnimations().forEach(animation=>animation.cancel());
+  icon.animate([{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],{duration:430,easing:"ease-out"});
+ }
+ $("refresh-quota").onclick=()=>{spinRefresh();showQuota();};
+ function dismissUpdate(){dismissedVersion=snapshot.update?.version;render();}
+ $("update-open").onclick=()=>{api.command("github-release");dismissUpdate();};
+ $("update-later").onclick=dismissUpdate;
+ $("update-never").onclick=()=>{api.save({ignoreGithubUpdates:true});dismissUpdate();};
  const motion=$("motion");
  let spring;
  function animatePress(pressed){motion.dataset.pressed=String(pressed);}
- function activate(){if(selected!=="talk"){showQuota();return;}if(temporary)return;closed=false;armBubble();talkState=snapshot.persistentState||snapshot.state;talkLine=personality.say(talkState==="offline"?"idle":talkState);render();}
- function showQuota(){clearTimeout(timeout);temporary=null;closed=false;armBubble();selected="quota";api.save({bubblePage:"quota",bubbleOn:true});render();}
+ function stopCue(){clearTimeout(cueTimer);delete mascot.dataset.cue;delete mascot.dataset.stickerReady;$("line-sticker").style.opacity="";}
+ function applyStickerCue(cue,durationMs=2700){
+  stopReaction();
+  stopCue();
+  if(!cue||!snapshot?.settings.easterEggs)return;
+  if(cue.startsWith("sticker-")){
+   const image=$("line-sticker");
+   image.src="../../assets/ui/sticker-reactions/"+cue.slice(8)+".png";
+   image.decode().then(()=>{if(mascot.dataset.cue===cue){mascot.dataset.stickerReady="true";image.style.opacity="1";}}).catch(()=>{});
+  }
+  mascot.dataset.cue=cue;
+  cueTimer=setTimeout(stopCue,durationMs);
+ }
+ function chooseTalk(){
+  talkState=snapshot.persistentState||snapshot.state;
+  talkLine=personality.say("idle");
+  applyStickerCue(snapshot.dialogueReactions?.[talkLine],2700);
+ }
+ function nextLine(){
+  const prev=talkLine;
+  talkState=snapshot.persistentState||snapshot.state;
+  const state=mascot.dataset.expression||talkState;
+  const key=state==="offline"?"idle":state;
+  let candidate=personality.say(key);
+  if(candidate===prev&&(snapshot.dialogue?.[key]?.length||snapshot.dialogue?.idle?.length)>1)candidate=personality.say(key);
+  talkLine=candidate;
+ }
+ let lastBurst=-Infinity;
+ function effect(symbol,spread){
+  const node=document.createElement("span");
+  node.className=symbol==="♥"?"click-heart":"click-star";
+  const petRect=$("motion").getBoundingClientRect();
+  const jitter=(Math.random()-.5)*petRect.width*.065;
+  node.style.left=petRect.x+petRect.width*(.5+spread)+jitter+"px";
+  node.style.top=petRect.y+petRect.height*(.25+Math.random()*.14)+"px";
+  node.style.setProperty("--drift",spread*82+(Math.random()-.5)*17+"px");
+  node.style.setProperty("--rise",-35-Math.random()*19+"px");
+  if(symbol==="♥")node.textContent=symbol;
+  else{
+   const image=new Image();
+   image.src="../../assets/ui/effects/click-star-candy.png";
+   image.alt="";
+   node.append(image);
+  }
+  $("click-effects").append(node);
+  setTimeout(()=>node.remove(),1220);
+ }
+ function affection(){
+  const now=performance.now();
+  if(now-lastBurst<125)return;
+  lastBurst=now;
+  effect("♥",-.15);
+  setTimeout(()=>effect("♥",.15),50);
+  setTimeout(()=>effect("♥",.015),110);
+  if(Math.random()<.10)effect("✦",Math.random()<.5?-.19:.19);
+ }
+ function activate(){manualScan=false;clearTimeout(scanFeedbackTimer);scanFeedbackTimer=null;manualBubble=true;stopCue();if(!$("update-note").hidden)dismissUpdate();affection();spinRefresh();showQuota();}
+ function showQuota(){clearTimeout(timeout);temporary=null;closed=false;armBubble();selected="quota";if(!snapshot.settings.bubbleOn||snapshot.settings.bubblePage!=="quota")api.save({bubblePage:"quota",bubbleOn:true});if(!snapshot.settings.manualQuota)api.command("quota-refresh");render();}
  motion.addEventListener("pointerdown",e=>{if(e.button!==0)return;pointer={id:e.pointerId,x:e.screenX,y:e.screenY,moved:false};motion.setPointerCapture(e.pointerId);animatePress(true);api.pointer({action:"down",point:{x:e.screenX,y:e.screenY}});play("press");});
  motion.addEventListener("pointermove",e=>{
   if(pointer){if(Math.hypot(e.screenX-pointer.x,e.screenY-pointer.y)>8)pointer.moved=true;api.pointer({action:"move",point:{x:e.screenX,y:e.screenY}});return;}
@@ -60,10 +270,10 @@
  motion.addEventListener("keydown",e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();activate();reaction(false,true);}});
  window.addEventListener("mousemove",e=>{const active=!!e.target.closest(".interactive");if(hit!==active){hit=active;api.hit(active);}});
  window.addEventListener("mouseleave",()=>{hit=false;api.hit(false);});
- api.subscribe(data=>{if(snapshot&&(!data.settings.sound||data.settings.soundSet!==snapshot.settings.soundSet||data.settings.volume!==snapshot.settings.volume))stopSound();snapshot=data;if(!data.settings.easterEggs||!["idle","offline","pressed","release"].includes(data.state))stopReaction();render();});
- api.onStep(step=>{if(!closed&&snapshot?.settings.turnCostOn){message("模型步骤完成",format(step.tokens.total)+" tokens","输入 "+format(step.tokens.input)+" · 输出 "+format(step.tokens.output),snapshot.settings.turnCostDurationMs,"真实本机记录 · 非整轮计费");play("release");}});
- function reaction(manual=false,clicked=false){if(!snapshot||!personality)return;const kind=personality.reaction({enabled:snapshot.settings.easterEggs,hidden:document.hidden||closed||!snapshot.settings.bubbleOn,busy:!!temporary||!!pointer||(clicked&&!!mascot.dataset.expression),state:clicked?snapshot.persistentState:snapshot.state},manual,clicked);if(!kind)return;mascot.dataset.expression=kind;if(selected==="talk"){talkLine=personality.say(kind);render();}clearTimeout(eggTimer);eggTimer=setTimeout(()=>{delete mascot.dataset.expression;talkState=null;render();},3200);}
+ api.subscribe(data=>{if(snapshot&&(!data.settings.sound||data.settings.soundSet!==snapshot.settings.soundSet||data.settings.volume!==snapshot.settings.volume))stopSound();snapshot=data;if(!personality)return;if(!data.settings.easterEggs)stopCue();if(!data.settings.easterEggs||!["idle","offline","pressed","release"].includes(data.state))stopReaction();render();});
+ api.onStep(step=>{if(!closed&&!temporary&&snapshot?.settings.bubbleOn&&snapshot.settings.turnCostOn&&performance.now()-lastStepNotice>=120000){lastStepNotice=performance.now();message("模型步骤完成",format(step.tokens.total)+" tokens","输入 "+format(step.tokens.input)+" · 输出 "+format(step.tokens.output),snapshot.settings.turnCostDurationMs,"真实本机记录 · 非整轮计费");play("release");}});
+ function reaction(manual=false,clicked=false){if(!snapshot||!personality)return;const kind=personality.reaction({enabled:snapshot.settings.easterEggs,hidden:document.hidden||closed||!snapshot.settings.bubbleOn,busy:!!temporary||!!pointer||(!manual&&!!mascot.dataset.cue)||(clicked&&!!mascot.dataset.expression),state:clicked?snapshot.persistentState:snapshot.state},manual,clicked);if(!kind)return;if(manual)stopCue();mascot.dataset.expression=kind;nextLine();if(selected==="talk")render();clearTimeout(eggTimer);eggTimer=setTimeout(()=>{delete mascot.dataset.expression;talkState=null;render();},3200);}
  api.onReaction(()=>reaction(true));const ambient=setInterval(()=>reaction(),30000);
  snapshot=await api.get();personality=new window.StarPersonality(snapshot.dialogue);selected=snapshot.settings.bubblePage;render();
- window.addEventListener("beforeunload",()=>{clearTimeout(timeout);clearTimeout(autoHide);clearTimeout(hideAnimation);clearTimeout(eggTimer);clearInterval(ambient);stopSound();});
+ window.addEventListener("beforeunload",()=>{clearTimeout(timeout);clearTimeout(autoHide);clearTimeout(hideAnimation);clearTimeout(eggTimer);clearTimeout(cueTimer);clearInterval(ambient);clearTimeout(screenTimer);stopSound();});
 })();

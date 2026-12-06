@@ -57,7 +57,7 @@ internal static class ForegroundHost {
     }
     private static IntPtr FindHost() {
         IntPtr result=IntPtr.Zero;long largest=0;
-        EnumWindows(delegate(IntPtr w,IntPtr data){Rect r;if(IsWindowVisible(w)&&IsHost(w)&&GetClientRect(w,out r)){long area=(long)(r.Right-r.Left)*(r.Bottom-r.Top);if(area>largest){largest=area;result=w;}}return true;},IntPtr.Zero);
+        EnumWindows(delegate(IntPtr w,IntPtr data){Rect r;if(Available(w)&&IsHost(w)&&GetClientRect(w,out r)){long area=(long)(r.Right-r.Left)*(r.Bottom-r.Top);if(area>largest){largest=area;result=w;}}return true;},IntPtr.Zero);
         return result;
     }
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr w,int attribute,out int value,int size);
@@ -128,7 +128,7 @@ internal static class ForegroundHost {
                 // Process/class discovery is not on the per-movement path.
                 if(trackedHost==IntPtr.Zero||scan.ElapsedMilliseconds>=1000||foreground!=lastForeground){
                     IntPtr candidate=GetAncestor(foreground,3);
-                    if(IsHost(candidate)&&candidate!=trackedHost){trackedHost=candidate;hostWasAvailable=false;}
+                    if(candidate!=trackedHost&&Available(candidate)&&IsHost(candidate)){trackedHost=candidate;hostWasAvailable=false;}
                     if(!IsHost(trackedHost)){trackedHost=FindHost();hostWasAvailable=false;}
                     if(!hostWasAvailable){hostPoint=new Point();ClientToScreen(trackedHost,ref hostPoint);}
                     scan.Restart();

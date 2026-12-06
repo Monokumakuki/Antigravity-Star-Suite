@@ -22,7 +22,7 @@ function makeRecord(step, sessionId, previous) {
     id: sessionId + ":" + step.step_index, sessionId, stepIndex: step.step_index,
     timestamp: previous?.timestamp || date.toISOString(),
     date: localDate(previous ? new Date(previous.timestamp) : date),
-    tokens, turnCost: null, status: "DONE", kind: "model-step", quality: "observed"
+    tokens, model: typeof step.model==="string"?step.model.slice(0,128):previous?.model||null, turnCost: null, status: "DONE", kind: "model-step", quality: "observed"
   };
 }
 class UsageLedger {
@@ -36,7 +36,7 @@ class UsageLedger {
       for (const row of Array.isArray(stored.records) ? stored.records : []) {
         if (!row || typeof row !== "object") continue;
         const record = makeRecord({
-          step_index: row.stepIndex, status: row.status, created_at: row.timestamp,
+          model:row.model, step_index: row.stepIndex, status: row.status, created_at: row.timestamp,
           input_tokens: row.tokens?.input, cache_read_tokens: row.tokens?.cache,
           output_tokens: row.tokens?.output
         }, row.sessionId);
@@ -48,7 +48,7 @@ class UsageLedger {
     const previous = this.records.get(sessionId + ":" + step?.step_index);
     const record = makeRecord(step, sessionId, previous);
     if (!record) return null;
-    if (previous && JSON.stringify(previous.tokens) === JSON.stringify(record.tokens)) return null;
+    if (previous && previous.model===record.model && JSON.stringify(previous.tokens) === JSON.stringify(record.tokens)) return null;
     this.records.set(record.id, record);
     // Fill late numeric metadata without another completion bubble or sound.
     return previous ? { ...record, updated: true } : record;
@@ -74,6 +74,19 @@ class UsageLedger {
   }
   getSnapshot() {
     const date = localDate(this.now());
+    const byDay=new Map();
+    const current=this.now();
+    for(let i=14;i>=0;i--){
+      const d=new Date(current.getFullYear(),current.getMonth(),current.getDate()-i);
+      const key=localDate(d);
+      byDay.set(key,{date:key,shortLabel:(d.getMonth()+1)+"/"+d.getDate(),isToday:i===0,totalTokens:0,newAndOutputTokens:0,cacheRead:0,steps:0,sessions:new Set()});
+    }
+    for(const row of this.records.values()){
+      const day=byDay.get(row.date);if(!day)continue;
+      const fresh=(row.tokens.input??0)+(row.tokens.output??0),cached=row.tokens.cache??0;
+      day.newAndOutputTokens+=fresh;day.cacheRead+=cached;day.totalTokens+=fresh+cached;day.steps++;day.sessions.add(row.sessionId);
+    }
+    const last15Days=[...byDay.values()].map(({sessions,...day})=>({...day,conversations:sessions.size}));
     const rows = [...this.records.values()].filter(row => row.date === date);
     const sum = key => {
       if (!rows.length || rows.some(row => row.tokens[key] === null)) return null;
@@ -83,6 +96,7 @@ class UsageLedger {
     const partial = rows.some(row => row.tokens.total === null);
     const latest = [...this.records.values()].sort((a, b) => b.timestamp.localeCompare(a.timestamp))[0] || null;
     return {
+      activity:{last15Days,last15TotalTokens:last15Days.reduce((n,d)=>n+d.totalTokens,0),last15MaxTokens:Math.max(...last15Days.map(d=>d.totalTokens))},
       date, todayTokens: {
         prompt: sum("input"), cache: sum("cache"), output: sum("output"),
         total: sum("total")
