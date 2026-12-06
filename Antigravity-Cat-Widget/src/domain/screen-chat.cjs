@@ -188,9 +188,9 @@ class ScreenChat {
    if(!options.forceFresh&&frame&&(frame===this.lastFrame||(change!==null&&change<=.009))){this.publish("unchanged");return false;}
    const memory=await this.memory(),opts={dataDir:this.dataDir};
    const bundle=memory.getMemoryBundle({characterId:"gemini",userId:"local-user"},opts);
-   const recentEntries=bundle.journal.slice(0,cleanReply?3:1);
+   const recentEntries=bundle.journal.slice(0,cleanReply||reason==="manual"?3:1);
    const recent=recentEntries.map(entry=>entry.content.slice(0,cleanReply?100:80));
-   const avoid=recentEntries.slice(0,1).map(entry=>entry.content.split("\n").at(-1)?.replace(/^Gemini：/,"").slice(0,60)).filter(Boolean);
+   const avoid=recentEntries.map(entry=>entry.content.split("\n").at(-1)?.replace(/^Gemini：/,"").slice(0,60)).filter(Boolean);
    const flashback=cleanReply?memory.findMemoryFlashback({resolved:{active:true,character:{id:"gemini"},user:{id:"local-user"}},settings:{memoryEnabled:true,memoryFlashbackEnabled:true},lastUserInput:cleanReply,alreadyLoadedIds:recentEntries.map(entry=>entry.id),opts}):null;
    const tonePrompt=TONE_PROFILES[this.settings.screenChatTone]||TONE_PROFILES.warm;
    const contextLines=formatContext(this.getContext?.()||{},this.quota(),reason);
@@ -202,6 +202,7 @@ class ScreenChat {
     ...(bundle.core.content.trim()?["用户长期印象："+JSON.stringify(bundle.core.content.trim().slice(0,80))]:[]),
     "最近的对话记忆："+JSON.stringify(recent),
     ...(avoid.length?["避免重复刚说过的句式或话题："+JSON.stringify(avoid)]:[]),
+    ...(reason==="manual"&&avoid.length?["如果画面还在同一任务，延续上次的语境。换一个可见细节、问一个具体问题，或接着上一句轻松聊。避免换同义词重述，也不要编造新进展。"]:[]),
     ...(flashback?.entries?.[0]?["相关的较早记忆："+JSON.stringify(flashback.entries[0].content.slice(0,140))]:[]),
     cleanReply
      ?"用户这次主动对你说："+JSON.stringify(cleanReply)+"\n请自然接住对方的情绪或话题（可以回应关心、继续追问或轻快接梗），不要重复上一句，也不要输出 SKIP。"
@@ -209,15 +210,18 @@ class ScreenChat {
    ];
    const raw=await this.ask({text:promptParts.join("\n"),image,signal:job.signal});
    job.signal.throwIfAborted();
-   if(signature&&this.now()-capturedAt>=8000){
+   if(reason!=="manual"&&signature&&this.now()-capturedAt>=8000){
     const current=await this.capture(this.settings.screenCaptureScope);
     job.signal.throwIfAborted();
     const difference=changedFraction(signature,current?.signature);
-    if(current?.source!==capture.source||difference===null||difference>(reason==="manual"?.38:.26)||this.now()-capturedAt>MAX_FRAME_AGE){this.publish("frame-changed");return false;}
+    if(current?.source!==capture.source||difference===null||difference>.26||this.now()-capturedAt>MAX_FRAME_AGE){this.publish("frame-changed");return false;}
    }
    if(frame){this.lastFrameAt=capturedAt;this.lastFrame=frame;if(signature)this.lastSignature={source:capture.source,bytes:signature};}
    const parsed=parseResponse(raw);
    if(parsed.skip){this.failures=0;this.publish("quiet");return false;}
+   if(reason==="manual"&&avoid.some(line=>line.replace(/[\s\p{P}]/gu,"")===parsed.text.replace(/[\s\p{P}]/gu,""))){
+    this.failures=0;this.publish("unchanged",{turn:null});return false;
+   }
    job.signal.throwIfAborted();
    if(!this.settings.screenChat)return false;
    const mood=parsed.mood||(cleanReply?"ack":null);

@@ -43,6 +43,16 @@ internal static class SetupProgram {
  }
  [STAThread] public static void Main(string[] args){
   Application.EnableVisualStyles();
+  if(args.Length==2&&args[0]=="--update-existing"){
+   try{
+    var root=Path.GetFullPath(args[1]);
+    var marker=Path.Combine(root,".starsuite-install");
+    if(!File.Exists(marker)||File.ReadAllText(marker).Trim()!=StartupSettings.Kind)throw new Exception("找不到已有安装。");
+    Install(root,StartupSettings.Flag("AutoStart"),StartupSettings.Flag("HostLink"),false,x=>{});
+    Process.Start(new ProcessStartInfo(Path.Combine(root,StartupSettings.AppExe),"--background"){UseShellExecute=true});
+   }catch(Exception e){MessageBox.Show("更新失败："+e.Message,StartupSettings.Title);Environment.ExitCode=1;}
+   return;
+  }
   if(args.Length>=2&&args[0]=="--sandbox-install"){
    try{Install(args[1],false,false,true,x=>{});}catch(Exception e){File.WriteAllText(args[1]+"-error.txt",e.ToString());Environment.ExitCode=1;}return;
   }

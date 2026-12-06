@@ -10,10 +10,9 @@ class HostController {
     this.discover = options.discover || discover;
     this.createClient = options.createClient || (url => new Cdp(url));
     this.hint = options.hint || (() => null);
-    this.client = null;
+    this.connections = new Map();
     this.settings = { enabled: false };
     this.status = { connected: false, applied: false, message: "等待连接 Antigravity" };
-    this.signature = null;
     this.revision = 0;
   }
   report(value) {
@@ -38,74 +37,102 @@ class HostController {
   }
   async runTick(revision) {
     const settings = { ...this.settings };
-    try {
-      if (!this.client || this.client.closed) {
-        const found = await this.discover();
-        if (!found) {
-          this.report({ connected: false, applied: false, message: this.hint() || "请先打开 Antigravity，检测到后自动连接" });
-          return;
-        }
-        this.client = this.createClient(found.target.webSocketDebuggerUrl);
-        this.signature = null;
+    const found = await this.discover();
+    if (revision !== this.revision || this.stopping) return;
+    const targets = found?.targets || (found?.target ? [found.target] : []);
+    const urls = new Set(targets.map(target => target.webSocketDebuggerUrl));
+    for (const [url, connection] of this.connections) {
+      if (!urls.has(url) || connection.client.closed) {
+        connection.client.close();
+        this.connections.delete(url);
       }
-      const current = await this.client.evaluate(
+    }
+    if (!urls.size) {
+      this.report({connected:false,applied:false,message:this.hint() || "请先打开 Antigravity，检测到后自动连接"});
+      return;
+    }
+    let media;
+    try {
+      media = settings.enabled && this.resolveMedia ? await this.resolveMedia(settings) : null;
+    } catch (error) {
+      if (revision === this.revision) this.report({connected:true,applied:false,message:"壁纸读取失败 · "+error.message});
+      return;
+    }
+    if (revision !== this.revision || this.stopping) return;
+    const statuses = await Promise.all([...urls].map(url => {
+      if (!this.connections.has(url)) this.connections.set(url,{client:this.createClient(url),signature:null});
+      return this.applyTarget(this.connections.get(url), settings, media, revision);
+    }));
+    if (revision !== this.revision || this.stopping) return;
+    const applied = statuses.filter(status => status?.applied).length;
+    const status = statuses.find(status => !status?.applied) || statuses[0];
+    if (status) this.report({...status,applied:applied===urls.size,message:urls.size>1&&settings.enabled?
+      `已应用 ${applied}/${urls.size} 个 Antigravity 窗口 · ${status.message}`:status.message});
+  }
+  async applyTarget(connection, settings, media, revision) {
+    const {client}=connection;
+    try {
+      const current = await client.evaluate(
         "({ready:document.readyState,themed:!!window.__agyDreamSkinV2?.status().applied,mediaKey:window.__agyDreamSkinV2?.status().mediaKey,owner:window.__agyDreamSkinV2?.owner})"
       );
       if (revision !== this.revision || this.stopping) return;
       if (!settings.enabled) {
         if (current.themed && current.owner === this.owner) {
-          await this.client.evaluate("window.__agyDreamSkinV2?.destroy()");
+          await client.evaluate("window.__agyDreamSkinV2?.destroy()");
         }
-        this.signature = null;
-        this.report({
+        connection.signature = null;
+        return {
           connected: true, applied: false,
           message: current.themed && current.owner !== this.owner
             ? "已连接 · 当前实例未启用，另一个皮肤实例正在运行"
             : "已连接 · 皮肤已关闭，宿主恢复原样"
-        });
-        return;
+        };
       }
       if (current.themed && current.owner !== this.owner) {
-        this.report({ connected: true, applied: false, message: "已连接 · 皮肤由另一个运行实例管理" });
-        return;
+        return { connected: true, applied: false, message: "已连接 · 皮肤由另一个运行实例管理" };
       }
-      const media = this.resolveMedia ? await this.resolveMedia(settings) : null;
       if (revision !== this.revision || this.stopping) return;
       const signature = JSON.stringify([settings, media?.id, media?.file, media?.stamp]);
 
-      if (!current.themed || signature !== this.signature) {
+      if (!current.themed || signature !== connection.signature || current.mediaKey!==connection.mediaKey) {
         const paint=async (item,existing=false)=>{
           const payload={...this.loader.payload(settings,item),owner:this.owner};
           if(existing){delete payload.image;delete payload.video;}
-          return this.client.evaluate("("+installTheme.toString()+")("+JSON.stringify(payload)+")");
+          return client.evaluate("("+installTheme.toString()+")("+JSON.stringify(payload)+")");
         };
         let result,shown=media;
         try{
           if(media?.kind==="video"&&current.mediaKey===media.stamp&&current.themed){
             result=await paint({...media,staged:true},true);
           }else if(media?.kind==="video"&&media.size<=180*1024*1024){
-            this.report({connected:true,applied:current.themed,message:"正在准备视频壁纸 · "+media.label});
-            result=await this.stageVideo(media,paint);
+            result=await this.stageVideo(client,media,paint,revision);
           }else if(media?.kind==="video")throw Error("视频超过宿主播放上限");
           else result=await paint(media,current.themed&&current.mediaKey===media?.stamp);
         }catch(error){
+          if(revision!==this.revision||this.stopping)return;
           if(media?.kind!=="video"||!media.poster||media.poster===media.file)throw error;
+          if(current.themed){
+            connection.signature=signature;
+            connection.mediaKey=current.mediaKey;
+            connection.status={connected:true,applied:true,message:"视频加载失败，已保留当前壁纸 · "+error.message};
+            return connection.status;
+          }
           shown={...media,file:media.poster,stamp:media.stamp+"-poster",kind:"image",previewFallback:true};
           result=await paint(shown,current.themed&&current.mediaKey===shown.stamp);
         }
-        this.signature = signature;
-        this.report({
+        connection.signature = signature;
+        connection.mediaKey = shown?.stamp;
+        connection.status = {
           connected: true, ...result,
           message: result.applied ? "已应用到 Antigravity"+(shown?" · "+shown.label+(shown.previewFallback?"（预览图）":""):"") : result.reason==="unsupported-root"
               ? "已连接 · 当前宿主布局未识别"+(result.build?" · "+result.build:"")+"，皮肤暂未应用"
               : "宿主布局已变化，等待重新应用"
-        });
+        };
       }
+      return connection.status;
     } catch (error) {
-      this.client?.close();
-      this.client = null;
-      this.signature = null;
-      this.report({ connected: false, applied: false, message: "暂未接入：" + error.message });
+      client.close();
+      return { connected: false, applied: false, message: "暂未接入：" + error.message };
     }
   }
   async previewOpacity(value){
@@ -116,24 +143,25 @@ class HostController {
       while(this.pendingOpacity!==undefined&&!this.stopping){
         const next=this.pendingOpacity;
         this.pendingOpacity=undefined;
-        const client=this.client;
-        if(!this.settings.enabled||!client||client.closed)continue;
-        await client.evaluate("window.__agyDreamSkinV2?.owner==="+JSON.stringify(this.owner)+"&&window.__agyDreamSkinV2.setOpacity("+next/100+")");
+        if(!this.settings.enabled)continue;
+        await Promise.allSettled([...this.connections.values()].filter(({client})=>!client.closed).map(({client})=>
+          client.evaluate("window.__agyDreamSkinV2?.owner==="+JSON.stringify(this.owner)+"&&window.__agyDreamSkinV2.setOpacity("+next/100+")")));
       }
     }catch{}finally{this.previewingOpacity=false;}
   }
-  async stageVideo(media,paint){
+  async stageVideo(client,media,paint,revision){
     const owner=JSON.stringify(this.owner);
-    await this.client.evaluate("window.__agyDreamStagedVideo={owner:"+owner+",parts:[]};true");
+    await client.evaluate("window.__agyDreamStagedVideo={owner:"+owner+",parts:[]};true");
     try{
       for await(const chunk of fs.createReadStream(media.file,{highWaterMark:3*1024*1024})){
-        if(this.stopping)throw Error("取消壁纸加载");
+        if(this.stopping||revision!==this.revision)throw Error("取消壁纸加载");
         const bytes=JSON.stringify(chunk.toString("base64"));
-        await this.client.evaluate("window.__agyDreamStagedVideo.parts.push(Uint8Array.fromBase64("+bytes+"));true");
+        await client.evaluate("window.__agyDreamStagedVideo.parts.push(Uint8Array.fromBase64("+bytes+"));true");
       }
+      if(this.stopping||revision!==this.revision)throw Error("取消壁纸加载");
       return await paint({...media,staged:true});
     }finally{
-      try{await this.client.evaluate("if(window.__agyDreamStagedVideo?.owner==="+owner+")delete window.__agyDreamStagedVideo;true");}catch{}
+      try{await client.evaluate("if(window.__agyDreamStagedVideo?.owner==="+owner+")delete window.__agyDreamStagedVideo;true");}catch{}
     }
   }
   start(settings) {
@@ -151,12 +179,12 @@ class HostController {
     this.stopping = true;
     clearInterval(this.timer);
     try { await this.inflight; } catch {}
-    try {
-      if (this.client && !this.client.closed) {
-        await this.client.evaluate("window.__agyDreamSkinV2?.owner===" + JSON.stringify(this.owner) + " ? window.__agyDreamSkinV2.destroy() : null");
-      }
-    } catch {}
-    this.client?.close();
+    await Promise.allSettled([...this.connections.values()].map(async ({client})=>{
+      try {
+        if (!client.closed) await client.evaluate("window.__agyDreamSkinV2?.owner===" + JSON.stringify(this.owner) + " ? window.__agyDreamSkinV2.destroy() : null");
+      } finally {client.close();}
+    }));
+    this.connections.clear();
   }
 }
 module.exports = { HostController };

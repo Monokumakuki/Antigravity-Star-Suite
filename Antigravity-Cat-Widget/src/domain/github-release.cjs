@@ -15,4 +15,27 @@ async function checkRelease(current,request=fetch){
  if(response.status<300||response.status>=400)return null;
  return newerRelease(current,response.headers.get("location"));
 }
-module.exports={checkRelease,newerRelease};
+async function downloadUpdate(update,directory,request=fetch){
+ const fs=require("node:fs/promises"),path=require("node:path"),crypto=require("node:crypto");
+ const {createWriteStream}=require("node:fs"),{pipeline}=require("node:stream/promises");
+ const tag=new URL(update.url).pathname.split("/").at(-1);
+ if(!parts(tag)||parts(tag).join(".")!==update.version)throw Error("更新版本无效");
+ const root=releaseRoot+"/download/"+tag+"/";
+ const name="StarWidget-Setup-"+update.version+"-x64.exe";
+ const sums=await request(root+"SHA256SUMS-"+update.version+".txt",{signal:AbortSignal.timeout(15000)});
+ if(!sums.ok)throw Error("无法下载更新校验文件");
+ const hash=(await sums.text()).split(/\r?\n/).map(line=>line.trim().split(/\s+/)).find(([,file])=>file===name)?.[0];
+ if(!/^[a-f0-9]{64}$/i.test(hash||""))throw Error("校验文件不包含该安装包");
+ await fs.mkdir(directory,{recursive:true});
+ const folder=await fs.mkdtemp(path.join(directory,"star-update-"));
+ const file=path.join(folder,name);
+ try{
+  const response=await request(root+name,{signal:AbortSignal.timeout(600000)});
+  if(!response.ok||!response.body)throw Error("无法下载更新安装包");
+  const digest=crypto.createHash("sha256");
+  await pipeline(response.body,async function*(chunks){for await(const chunk of chunks){digest.update(chunk);yield chunk;}},createWriteStream(file,{flags:"wx"}));
+  if(digest.digest("hex")!==hash.toLowerCase())throw Error("安装包校验失败");
+  return file;
+ }catch(error){await fs.rm(file,{force:true}).catch(()=>{});throw error;}
+}
+module.exports={checkRelease,newerRelease,downloadUpdate};

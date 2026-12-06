@@ -55,13 +55,27 @@ class WallpaperLibrary {
   const work=this.workshop.map(item=>({id:item.id,label:item.label,kind:item.kind,source:"we",thumb:thumb(item.previewPath)}));
   return [...local,{id:"we:auto",label:this.active.available?"自动跟随 · "+this.active.title:"自动跟随 Wallpaper Engine",kind:this.active.kind||"image",source:"we",thumb:thumb(this.active.previewPath)},...work].map(item=>({...item,favorite:settings.favorites.includes(item.id)}));
  }
+ async prepare(settings){
+  const id=settings.wallpaperId;
+  const folder=id==="we:auto"?this.active.folderPath:this.workshop.some(item=>item.id===id)?path.join(this.active.workshopDir,id.slice(3)):null;
+  if(!folder||this.prepared?.folder===folder)return;
+  const {Worker}=require("node:worker_threads");
+  const item=await new Promise((resolve,reject)=>{
+   const worker=new Worker("const {parentPort,workerData}=require('node:worker_threads');parentPort.postMessage(require(workerData.module).resolveProjectMedia(workerData.folder,{extractScene:true}));",{eval:true,workerData:{module:require.resolve("./wallpaper-engine.cjs"),folder}});
+   worker.once("message",resolve);
+   worker.once("error",reject);
+   worker.once("exit",()=>resolve(null));
+  });
+  this.prepared={folder,item};
+ }
  resolve(settings){
   const id=settings.wallpaperId;
   if(id.startsWith("we:")&&(id!=="we:auto"||!settings.weOnlyWhenRunning||this.running)){
    try{
     let item;
-    if(id==="we:auto"&&this.active.available)item=this.active.folderPath?resolveProjectMedia(this.active.folderPath,{extractScene:true})||this.active:this.active;
-    else if(/^we:\d+$/.test(id)&&this.workshop.some(entry=>entry.id===id))item=resolveProjectMedia(path.join(this.active.workshopDir,id.slice(3)),{extractScene:true});
+    const folder=id==="we:auto"?this.active.folderPath:this.workshop.some(entry=>entry.id===id)?path.join(this.active.workshopDir,id.slice(3)):null;
+    if(folder)item=(this.prepared?.folder===folder&&this.prepared.item)||resolveProjectMedia(folder);
+    if(!item&&id==="we:auto"&&this.active.available)item=this.active;
     const media=item&&readMediaPayload(item.mediaPath);
     if(media&&(media.kind==="video"||media.size<=maxBytes))return {id,label:item.title,file:media.filePath,kind:media.kind,mime:media.mime,size:media.size,poster:item.previewPath,previewFallback:item.isPreviewFallback===true,stamp:media.sha256};
     const poster=item?.previewPath&&readMediaPayload(item.previewPath);
@@ -88,6 +102,7 @@ class WallpaperLibrary {
   return true;
  }
  async desktop(settings){
+  await this.prepare(settings);
   const item=this.resolve(settings);
   const file=item?.kind==="video"?item.poster:item?.file;
   if(!file)throw Error("当前壁纸没有可用于桌面的静态图片");

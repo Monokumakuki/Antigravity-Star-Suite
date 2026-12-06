@@ -36,7 +36,8 @@ function initializeDreamSkin({panel,dataDir=path.join(os.homedir(),".antigravity
  // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
  const hostGuard=new HostGuard({onEvent:()=>{try{controller.tick();}catch{}}});
  const controller=new HostController(loader,sendState,{hint:()=>hostGuard.hint,resolveMedia:async state=>{
-  if(state.wallpaperId.startsWith("we:"))await library.refresh();
+  if(state.wallpaperId==="we:auto"||state.wallpaperId.startsWith("we:")&&!library.workshop.length)await library.refresh();
+  if(state.wallpaperId.startsWith("we:"))await library.prepare(state);
   const media=library.resolve(state);
   if(!media)throw Error("壁纸资源不可用");
   return media;
@@ -67,9 +68,10 @@ function initializeDreamSkin({panel,dataDir=path.join(os.homedir(),".antigravity
   let message="";
   try{
    if(action==="select"){
-    if(typeof value==="string"&&value.startsWith("we:"))await library.refresh(true);
     select(value);
+    void controller.update(settings.getAll());
     if(value==="we:auto"&&settings.get("weOnlyWhenRunning")&&!library.running)message="Wallpaper Engine 未运行。关闭「仅运行时联动」即可读取上次选择的壁纸。";
+    return {...snapshot(),message:message||"已选择壁纸"};
    }
    else if(action==="next"){
     const items=library.localItems(),index=items.findIndex(item=>item.id===settings.get("wallpaperId"));

@@ -6,7 +6,7 @@ const PAGE_URL=/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//;
 const WS_URL=/^ws:\/\/(127\.0\.0\.1|localhost):\d+\//;
 async function discover(){
  const candidates=[path.join(process.env.APPDATA||path.join(os.homedir(),"AppData/Roaming"),"Antigravity/DevToolsActivePort"),path.join(os.homedir(),"Library/Application Support/Antigravity/DevToolsActivePort"),path.join(os.homedir(),".config/Antigravity/DevToolsActivePort")];
- for(const file of candidates)try{const port=Number(fs.readFileSync(file,"utf8").split("\n")[0]);if(!Number.isInteger(port)||port<1||port>65535)continue;const targets=await getJson(port,"/json/list");const target=targets.find(t=>t.type==="page"&&PAGE_URL.test(t.url)&&WS_URL.test(t.webSocketDebuggerUrl||""));if(target)return{port,target};}catch{}
+ for(const file of candidates)try{const port=Number(fs.readFileSync(file,"utf8").split("\n")[0]);if(!Number.isInteger(port)||port<1||port>65535)continue;const targets=(await getJson(port,"/json/list")).filter(t=>t.type==="page"&&PAGE_URL.test(t.url)&&WS_URL.test(t.webSocketDebuggerUrl||""));if(targets.length)return{port,target:targets[0],targets};}catch{}
  return null;
 }
 class Cdp{

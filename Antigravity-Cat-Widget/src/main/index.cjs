@@ -7,7 +7,7 @@ const {discover,Cdp}=require("../../../shared/host.cjs");
 const {HostGuard}=require("../../../shared/host-guard.cjs");
 const {askAntigravity,locateCli,purgeScreenCaptures}=require("../domain/screen-model.cjs");
 const {ScreenChat}=require("../domain/screen-chat.cjs");
-const {checkRelease}=require("../domain/github-release.cjs");
+const {checkRelease,downloadUpdate}=require("../domain/github-release.cjs");
 const version=require("../../../package.json").version;
 const dataDir=process.argv.find(a=>a.startsWith("--data-dir="))?.slice(11)||path.join(os.homedir(),".antigravity-cat-widget");
 app.setPath("userData",path.join(dataDir,"runtime"));app.setName("喵言喵语桌宠");
@@ -218,7 +218,22 @@ else{
   else if(command==="dock-left")dock("left");else if(command==="dock-right")dock("right");
   else if(command==="show-bubble")apply({bubbleOn:true});
   else if(command==="preview-reaction")send("widget:reaction",{});
-  else if(command==="github-release"&&update)shell.openExternal(update.url).catch(()=>{});
+  else if(command==="github-release"&&update&&!update.busy){
+   const release=update;
+   update={...release,busy:true,message:"正在下载并校验更新…"};publish();
+   void downloadUpdate(release,path.join(dataDir,"updates")).then(async file=>{
+    const installRoot=path.dirname(process.execPath);
+    if(app.isPackaged&&require("node:fs").existsSync(path.join(installRoot,".starsuite-install"))){
+     const child=require("node:child_process").spawn(file,["--update-existing",installRoot],{detached:true,stdio:"ignore",windowsHide:true});
+     await new Promise((resolve,reject)=>{child.once("spawn",resolve);child.once("error",reject);});
+     child.unref();
+    }else{
+     const error=await shell.openPath(file);
+     if(error)throw Error(error);
+    }
+    update={...release,message:"安装器已打开"};
+   }).catch(error=>{update={...release,message:"更新失败 · "+error.message};}).finally(publish);
+  }
   else if(command==="quota-refresh")quotaAdapter.openNativeQuota().catch(()=>{});
   else if(command==="refresh"){adapter.scan();quotaAdapter.tick();publish();}
  });
@@ -297,6 +312,7 @@ else{
  async function refreshRelease(){
   if(quitting||settings.get("ignoreGithubUpdates"))return;
   try{
+   if(update?.busy)return;
    const next=await checkRelease(version);
    if(!quitting&&(next?.version!==update?.version)){update=next;publish();}
   }catch{}
@@ -305,7 +321,7 @@ else{
   void purgeScreenCaptures();screenshotCleanupTimer=setInterval(purgeScreenCaptures,10*60*1000);
   void refreshRelease();updateTimer=setInterval(refreshRelease,6*60*60*1000);
   createWindow();screenChat.configure(settings.getAll());void screenChat.refreshMemoryStats();if(process.argv.includes("--wallpaper-settings"))openSettings("skin");tray=new Tray(nativeImage.createFromPath(path.join(__dirname,"../../assets/character-packs/gemini-star-v1/frames/idle.png")).resize({width:24,height:24}));
-  tray.setToolTip("喵言喵语 · Antigravity");tray.on("double-click",recall);updateMenu();
+  tray.setToolTip("喵言喵语 · Antigravity");tray.on("double-click",()=>openSettings());updateMenu();
   globalShortcut.register("CommandOrControl+Alt+G",recall);globalShortcut.register("CommandOrControl+Alt+Shift+G",()=>{apply({clickThrough:false});recall();});
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());
   // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
