@@ -9,9 +9,10 @@ for(const [kind,project,exe] of [['Widget','Antigravity-Cat-Widget','StarWidget.
  fs.cpSync(runtime,dir,{recursive:true,filter:f=>path.basename(f)!=='default_app.asar'});
  fs.renameSync(path.join(dir,'electron.exe'),path.join(dir,exe));fs.mkdirSync(app,{recursive:true});
  for(const name of ['shared','LICENSE','NOTICE.md','ASSETS.md'])fs.cpSync(path.join(root,name),path.join(app,name),{recursive:true});
- for(const name of ['src','assets'])fs.cpSync(path.join(root,project,name),path.join(app,project,name),{recursive:true});
+ const projects=kind==='Widget'?[project,'Antigravity-Dream-Skin']:[project];
+ for(const sourceProject of projects)for(const name of ['src','assets'])fs.cpSync(path.join(root,sourceProject,name),path.join(app,sourceProject,name),{recursive:true});
  // Public source assets only; no development references, user data, logs or runtime caches.
- if(fs.existsSync(path.join(app,project,'assets/references')))throw Error('Reference images must not enter installer');
+ for(const sourceProject of projects)if(fs.existsSync(path.join(app,sourceProject,'assets/references')))throw Error('Reference images must not enter installer');
  fs.writeFileSync(path.join(app,'package.json'),JSON.stringify({name:'star-suite-'+kind.toLowerCase(),version,main:project+'/src/main/index.cjs'}));
  const common=['/nologo','/target:winexe','/optimize+','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:Microsoft.CSharp.dll','/r:System.Xml.Linq.dll',...(kind==='Widget'?['/define:WIDGET']:[])];
  const sources=path.join(__dirname,'installer'),icon=path.join(app,project,'assets/app-icon.ico');
