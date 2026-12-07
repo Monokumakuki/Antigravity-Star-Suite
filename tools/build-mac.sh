@@ -11,7 +11,7 @@ for arch in arm64 x64; do
   base="https://github.com/electron/electron/releases/download/v${electron}"
   curl --fail --location --retry 3 "$base/$archive" -o "$work/$archive"
   curl --fail --location --retry 3 "$base/SHASUMS256.txt" -o "$work/SHASUMS256.txt"
-  (cd "$work" && awk -v name="$archive" '$2 == name {print}' SHASUMS256.txt | shasum -a 256 -c -)
+  (cd "$work" && awk -v name="$archive" '{file=$2;sub(/^\*/,"",file);sub(/\r$/,"",file);if(file==name)print $1 "  " name}' SHASUMS256.txt | shasum -a 256 -c -)
   mkdir "$work/$arch"
   ditto -x -k "$work/$archive" "$work/$arch"
   bundle="$work/$arch/Antigravity Star Suite.app"
