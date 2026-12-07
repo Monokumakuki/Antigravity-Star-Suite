@@ -113,7 +113,7 @@ class HostController {
       if (!current.themed || signature !== connection.signature || current.mediaKey!==connection.mediaKey) {
         const paint=async (item,existing=false)=>{
           const payload={...this.loader.payload(settings,item),owner:this.owner};
-          if(existing){delete payload.image;delete payload.video;delete payload.html;}
+          if(existing){delete payload.image;delete payload.video;delete payload.html;delete payload.glassPoster;}
           return client.evaluate("("+installTheme.toString()+")("+JSON.stringify(payload)+")");
         };
         let result,shown=media;
