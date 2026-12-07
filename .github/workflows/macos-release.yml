@@ -5,14 +5,26 @@ on:
       tag:
         description: Existing release tag or draft
         required: true
+      runner:
+        description: GitHub macOS runner label
+        required: false
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-latest
+          - macos-15
+          - macos-14
 permissions:
   contents: write
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -23,4 +35,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
-        run: gh release upload "$RELEASE_TAG" dist/mac/*.zip dist/mac/SHA256SUMS-macOS.txt
+        run: gh release upload "$RELEASE_TAG" dist/mac/*.zip dist/mac/SHA256SUMS-macOS.txt --clobber
