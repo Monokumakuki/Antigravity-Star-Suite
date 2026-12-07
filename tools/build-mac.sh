@@ -9,8 +9,8 @@ mkdir -p dist/mac
 for arch in arm64 x64; do
   archive="electron-v${electron}-darwin-${arch}.zip"
   base="https://github.com/electron/electron/releases/download/v${electron}"
-  curl --fail --location --retry 3 "$base/$archive" -o "$work/$archive"
-  curl --fail --location --retry 3 "$base/SHASUMS256.txt" -o "$work/SHASUMS256.txt"
+  curl --fail --location --retry 3 --max-time 120 "$base/$archive" -o "$work/$archive"
+  curl --fail --location --retry 3 --max-time 30 "$base/SHASUMS256.txt" -o "$work/SHASUMS256.txt"
   (cd "$work" && awk -v name="$archive" '{file=$2;sub(/^\*/,"",file);sub(/\r$/,"",file);if(file==name)print $1 "  " name}' SHASUMS256.txt | shasum -a 256 -c -)
   mkdir "$work/$arch"
   ditto -x -k "$work/$archive" "$work/$arch"
@@ -36,7 +36,8 @@ for arch in arm64 x64; do
     pid=$!
     sleep 7
     if ! kill -0 "$pid" 2>/dev/null; then cat "$work/smoke.log"; exit 1; fi
-    kill "$pid"
+    # This isolated smoke process has no user profile to save.
+    kill -KILL "$pid"
     wait "$pid" || true
   fi
   ditto -c -k --keepParent "$bundle" "dist/mac/StarSuite-${version}-macOS-${arch}.zip"
