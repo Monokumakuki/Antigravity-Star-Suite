@@ -22,6 +22,7 @@ const MIME_BY_EXT = {
 const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 const SMALL_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 const mediaCache = new Map();
+let cachedWePaths = null;
 
 async function findSteamPath() {
   const candidates = [];
@@ -61,6 +62,14 @@ function parseLibraryFolders(vdfText) {
 }
 
 async function locateWallpaperEngine() {
+  if (
+    cachedWePaths &&
+    cachedWePaths.installDir &&
+    fs.existsSync(path.join(cachedWePaths.installDir, 'config.json')) &&
+    (!cachedWePaths.workshopDir || fs.existsSync(cachedWePaths.workshopDir))
+  ) {
+    return cachedWePaths;
+  }
   const steamPath = await findSteamPath();
   const libraries = [];
   if (steamPath) {
@@ -90,7 +99,9 @@ async function locateWallpaperEngine() {
     if (!workshopDir && fs.existsSync(wsDir)) workshopDir = wsDir;
   }
 
-  return { installDir, workshopDir };
+  const result = { installDir, workshopDir };
+  if (installDir) cachedWePaths = result;
+  return result;
 }
 
 function findSelectedWallpaperEntry(configObj) {
@@ -271,18 +282,19 @@ function listWorkshopWallpapers(workshopDir, limit = 60) {
   return items;
 }
 
-function readMediaPayload(filePath) {
+function readMediaPayload(filePath, options = {}) {
+  const { includeData = true } = options;
   if (!filePath || !fs.existsSync(filePath)) return null;
   const stat = fs.statSync(filePath);
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_BY_EXT[ext];
   if (!mime) return null;
   if (mime.startsWith('video/') && stat.size > MAX_VIDEO_BYTES) return null;
-  const cacheKey = `${filePath}|${stat.mtimeMs}|${stat.size}`;
+  const cacheKey = `${filePath}|${stat.mtimeMs}|${stat.size}|${includeData ? 1 : 0}`;
   if (mediaCache.has(cacheKey)) return mediaCache.get(cacheKey);
   const fileUrl = pathToFileURL(filePath).href;
   const isVideo = mime.startsWith('video/');
-  const inlineSmall = !isVideo && stat.size <= SMALL_INLINE_IMAGE_BYTES;
+  const inlineSmall = includeData && !isVideo && stat.size <= SMALL_INLINE_IMAGE_BYTES;
   let sha256;
   let base64 = '';
   let dataUri = '';
@@ -292,7 +304,7 @@ function readMediaPayload(filePath) {
     base64 = buf.toString('base64');
     dataUri = `data:${mime};base64,${base64}`;
   } else {
-    sha256 = crypto.createHash('sha256').update(cacheKey).digest('hex');
+    sha256 = crypto.createHash('sha256').update(`${filePath}|${stat.mtimeMs}|${stat.size}`).digest('hex');
   }
   const payload = {
     sha256,

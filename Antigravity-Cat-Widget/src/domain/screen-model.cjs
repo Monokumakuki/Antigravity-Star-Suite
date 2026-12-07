@@ -40,7 +40,7 @@ async function askAntigravity({text,image,signal,cli=locateCli()}){
  await fs.mkdir(path.join(cwd,".gemini"));
  await fs.writeFile(path.join(cwd,".gemini","settings.json"),JSON.stringify({hooksConfig:{enabled:false,notifications:false}}));
  // Read-screen sessions have their own prompt and must not fire desktop notification hooks.
- const child=spawn(cli,["acp","--include-default-customizations=false"],{cwd,windowsHide:true,stdio:["pipe","pipe","ignore"]});
+ const child=spawn(cli,["acp","--gemini-dir",path.join(cwd,".gemini"),"--include-default-customizations=false"],{cwd,windowsHide:true,stdio:["pipe","pipe","ignore"]});
  const reader=readline.createInterface({input:child.stdout});
  const pending=new Map();
  let serial=0,textChunks=[];

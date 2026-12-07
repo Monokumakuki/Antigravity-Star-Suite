@@ -25,29 +25,34 @@ class WallpaperLibrary {
   this.workshop=[];
   this.running=false;
  }
- refresh(force=false){
-  if(!force&&Date.now()-(this.checkedAt||0)<8000)return Promise.resolve();
-  if(!this.refreshing)this.refreshing=this.readEngine().finally(()=>{this.checkedAt=Date.now();this.refreshing=null;});
+ refresh(optionsOrForce=false){
+  const opts=typeof optionsOrForce==="object"&&optionsOrForce?optionsOrForce:{force:Boolean(optionsOrForce)};
+  const force=opts.force===true,needWorkshop=opts.needWorkshop!==false,needRunning=opts.needRunning!==false;
+  const needFull=(needWorkshop&&!this.workshopCheckedAt)||(needRunning&&!this.runningCheckedAt);
+  if(!force&&!needFull&&Date.now()-(this.checkedAt||0)<8000)return Promise.resolve();
+  if(!this.refreshing)this.refreshing=this.readEngine({needWorkshop,needRunning}).finally(()=>{this.checkedAt=Date.now();this.refreshing=null;});
   return this.refreshing;
  }
- async readEngine(){
+ async readEngine({needWorkshop=true,needRunning=true}={}){
   if(process.platform!=="win32")return;
   try{
    this.active=await getActiveWallpaperEngineItem();
-   if(!this.workshopCheckedAt||Date.now()-this.workshopCheckedAt>60000||this.workshopDir!==this.active.workshopDir){this.workshop=listWorkshopWallpapers(this.active.workshopDir).filter(item=>wallId.test(item.id));this.workshopDir=this.active.workshopDir;this.workshopCheckedAt=Date.now();}
+   if(needWorkshop&&(!this.workshopCheckedAt||Date.now()-this.workshopCheckedAt>60000||this.workshopDir!==this.active.workshopDir)){this.workshop=listWorkshopWallpapers(this.active.workshopDir).filter(item=>wallId.test(item.id));this.workshopDir=this.active.workshopDir;this.workshopCheckedAt=Date.now();}
   }catch{this.active={};this.workshop=[];}
   if(!this.active.installDir){this.running=false;return;}
+  if(!needRunning)return;
   try{
    const {stdout}=await run("powershell.exe",["-NoProfile","-NonInteractive","-Command","@(Get-Process -Name wallpaper32,wallpaper64 -ErrorAction SilentlyContinue).Count"],{windowsHide:true,timeout:2500});
    this.running=Number(stdout.trim())>0;
+   this.runningCheckedAt=Date.now();
   }catch{this.running=false;}
  }
  local(id){
-  if(id===builtin){try{const m=this.loader.verifyIntegrity();return {id,label:m.name,file:m.file,kind:"image",stamp:m.sha256};}catch{return null;}}
+  if(id===builtin){try{const m=this.loader.verifyIntegrity();return {id,label:m.name,file:m.file,kind:"image",size:fs.statSync(m.file).size,stamp:m.sha256};}catch{return null;}}
   if(id.startsWith("h5:")&&h5Walls.has(id.slice(3))){
    const slug=id.slice(3);
    const file=path.join(this.loader.rootDir,"assets/wallpapers/h5-wallpapers",slug,"index.html");
-   if(fs.existsSync(file))return {id,label:h5Walls.get(slug)+" · 高锰酸猫",file,poster:path.join(path.dirname(file),"preview.webp"),kind:"html",stamp:id+"|"+fs.statSync(file).mtimeMs};
+   try{const stat=fs.statSync(file);if(stat.isFile())return {id,label:h5Walls.get(slug)+" · 高锰酸猫",file,poster:path.join(path.dirname(file),"preview.webp"),kind:"html",size:stat.size,stamp:id+"|"+stat.mtimeMs};}catch{}
   }
   if(!localId.test(id||""))return null;
   const file=path.join(this.directory,id.slice(6));
@@ -72,9 +77,17 @@ class WallpaperLibrary {
   const work=this.workshop.map(item=>({id:item.id,label:item.label,kind:item.kind,source:"we",thumb:thumb(item.previewPath)}));
   return [...local,{id:"we:auto",label:this.active.available?"自动跟随 · "+this.active.title:"自动跟随 Wallpaper Engine",kind:this.active.kind||"image",source:"we",thumb:thumb(this.active.previewPath)},...work].map(item=>({...item,favorite:settings.favorites.includes(item.id)}));
  }
+ weFolder(id){
+  if(id==="we:auto")return this.active.folderPath||null;
+  if(!/^we:\d+$/i.test(id||""))return null;
+  const wsDir=this.active.workshopDir||this.workshopDir;
+  if(!wsDir)return null;
+  const candidate=path.join(wsDir,id.slice(3));
+  return fs.existsSync(candidate)?candidate:null;
+ }
  async prepare(settings){
   const id=settings.wallpaperId;
-  const folder=id==="we:auto"?this.active.folderPath:this.workshop.some(item=>item.id===id)?path.join(this.active.workshopDir,id.slice(3)):null;
+  const folder=this.weFolder(id);
   if(!folder||this.prepared?.folder===folder)return;
   const {Worker}=require("node:worker_threads");
   const item=await new Promise((resolve,reject)=>{
@@ -90,12 +103,12 @@ class WallpaperLibrary {
   if(id.startsWith("we:")&&(id!=="we:auto"||!settings.weOnlyWhenRunning||this.running)){
    try{
     let item;
-    const folder=id==="we:auto"?this.active.folderPath:this.workshop.some(entry=>entry.id===id)?path.join(this.active.workshopDir,id.slice(3)):null;
+    const folder=this.weFolder(id);
     if(folder)item=(this.prepared?.folder===folder&&this.prepared.item)||resolveProjectMedia(folder);
     if(!item&&id==="we:auto"&&this.active.available)item=this.active;
-    const media=item&&readMediaPayload(item.mediaPath);
+    const media=item&&readMediaPayload(item.mediaPath,{includeData:false});
     if(media&&(media.kind==="video"||media.size<=maxBytes))return {id,label:item.title,file:media.filePath,kind:media.kind,mime:media.mime,size:media.size,poster:item.previewPath,previewFallback:item.isPreviewFallback===true,stamp:media.sha256};
-    const poster=item?.previewPath&&readMediaPayload(item.previewPath);
+    const poster=item?.previewPath&&readMediaPayload(item.previewPath,{includeData:false});
     if(poster?.kind==="image"&&poster.size<=maxBytes)return {id,label:item.title,file:poster.filePath,kind:"image",previewFallback:true,stamp:poster.sha256};
    }catch{}
   }

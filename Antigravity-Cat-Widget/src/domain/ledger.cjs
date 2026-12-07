@@ -1,3 +1,4 @@
+const fs = require("node:fs");
 const { readJson, writeJson } = require("../../../shared/storage.cjs");
 const validCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 function localDate(date = new Date()) {
@@ -31,18 +32,40 @@ class UsageLedger {
     this.now = options.now || (() => new Date());
     this.records = new Map();
     this.quotaRemainingPercent = null;
-    if (this.storagePath) {
-      const stored = readJson(this.storagePath, { records: [] });
-      for (const row of Array.isArray(stored.records) ? stored.records : []) {
-        if (!row || typeof row !== "object") continue;
-        const record = makeRecord({
-          model:row.model, step_index: row.stepIndex, status: row.status, created_at: row.timestamp,
-          input_tokens: row.tokens?.input, cache_read_tokens: row.tokens?.cache,
-          output_tokens: row.tokens?.output
-        }, row.sessionId);
-        if (record && record.id === row.id) this.records.set(record.id, record);
-      }
+    this.loaded = !this.storagePath;
+    this._loading = null;
+    if (this.storagePath && !options.deferLoad) this.loadSync();
+  }
+  _ingest(stored) {
+    for (const row of Array.isArray(stored?.records) ? stored.records : []) {
+      if (!row || typeof row !== "object") continue;
+      const record = makeRecord({
+        model:row.model, step_index: row.stepIndex, status: row.status, created_at: row.timestamp,
+        input_tokens: row.tokens?.input, cache_read_tokens: row.tokens?.cache,
+        output_tokens: row.tokens?.output
+      }, row.sessionId);
+      if (record && record.id === row.id && !this.records.has(record.id)) this.records.set(record.id, record);
     }
+  }
+  loadSync() {
+    if (this.loaded || !this.storagePath) return;
+    this._ingest(readJson(this.storagePath, { records: [] }));
+    this.loaded = true;
+  }
+  async load() {
+    if (this.loaded || !this.storagePath) return;
+    if (this._loading) return this._loading;
+    this._loading = (async () => {
+      try {
+        const raw = await fs.promises.readFile(this.storagePath, "utf8");
+        this._ingest(JSON.parse(raw));
+      } catch {}
+      finally {
+        this.loaded = true;
+        this._loading = null;
+      }
+    })();
+    return this._loading;
   }
   recordStep(step, sessionId = step?.sessionId || "local") {
     const previous = this.records.get(sessionId + ":" + step?.step_index);
@@ -55,6 +78,7 @@ class UsageLedger {
   }
   save() {
     if (!this.storagePath) return;
+    if (!this.loaded) this.loadSync();
     const cutoff = this.now().getTime() - 90 * 86400000;
     writeJson(this.storagePath, {
       schemaVersion: 2,

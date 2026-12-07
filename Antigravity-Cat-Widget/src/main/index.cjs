@@ -23,10 +23,10 @@ else{
  let win,tray,panel,drag=null,source={online:false,source:"正在读取本机日志",files:0},saveTimer,displayScale=null,hostArea=null,hostLayout=null,dragTimer=null,facing="right",dockSide="",artShift=0,hostWasOnline=false,offlineTimer;
  const {initializeDreamSkin}=require("../../../Antigravity-Dream-Skin/src/main/index.cjs");
  const dream=initializeDreamSkin({panel:()=>panel,assistantStickers:()=>settings.get("assistantStickers"),dataDir:process.argv.some(arg=>arg.startsWith("--data-dir="))?path.join(dataDir,"skin"):undefined});
- const foreground=new ForegroundMonitor(),quotaAdapter=new HostQuotaAdapter();
+ const foreground=new ForegroundMonitor(),quotaAdapter=new HostQuotaAdapter({persistent:true});
  const dialogue=require("../../assets/dialogue/zh-CN.json");
  const running=new Set();
- const settings=new SettingsManager(path.join(dataDir,"settings.json")),ledger=new UsageLedger({storagePath:path.join(dataDir,"usage-v2.json")}),sm=new WidgetStateMachine("offline"),adapter=new TranscriptAdapter(),audio=new AudioManager();
+ const settings=new SettingsManager(path.join(dataDir,"settings.json")),ledger=new UsageLedger({storagePath:path.join(dataDir,"usage-v2.json"),deferLoad:true}),sm=new WidgetStateMachine("offline"),adapter=new TranscriptAdapter(),audio=new AudioManager();
  let screenConnection="",screenTesting=false;
  const startedAt=Date.now();
  let consecutiveErrors=0,lastStepEvent=null,lastStepAt=0;
@@ -44,7 +44,7 @@ else{
   capture:async scope=>{
    const desktop=scope==="desktop";
    const hostId=foreground.state.hostId;
-   const sources=await desktopCapturer.getSources({types:[desktop?"screen":"window"],thumbnailSize:desktop?{width:1024,height:640}:{width:1280,height:800},fetchWindowIcons:false}).catch(()=>[]);
+   const sources=await desktopCapturer.getSources({types:[desktop?"screen":"window"],thumbnailSize:desktop?{width:960,height:600}:{width:1024,height:640},fetchWindowIcons:false}).catch(()=>[]);
    const usable=sources.filter(item=>!item.thumbnail.isEmpty());
    const source=desktop
     ?usable.find(item=>item.display_id===String(screen.getPrimaryDisplay().id))||usable[0]
@@ -65,7 +65,7 @@ else{
    }
    if(!frame||frame.isEmpty())return null;
    const signature=frame.resize({width:48,height:30,quality:"good"}).toBitmap();
-   return {image:frame.toJPEG(desktop?72:78),signature,source:sourceId};
+   return {image:frame.toJPEG(desktop?64:70),signature,source:sourceId};
   }
  });
  const snapshot=()=>{ledger.quotaRemainingPercent=settings.get("manualQuota")===true?settings.get("manualPercent"):null;return{artShift,dockSide,update:settings.get("ignoreGithubUpdates")?null:update,screenChat:screenChat.state,screenConnection,quotaWindows:quotaAdapter.snapshot,facing,state:sm.currentState,persistentState:sm.persistentState,dialogue:dialogue.lines,dialogueReactions:dialogue.reactions,settings:settings.getAll(),displayScale:displayScale||settings.get("scale"),visibility:{supported:process.platform==="win32",foreground:foreground.state.kind,nativeAttached:foreground.state.attached===true,withinHost:!!hostArea},ledger:ledger.getSnapshot(),source,presets:audio.getPresetList()};};
@@ -170,6 +170,7 @@ else{
   tray.setContextMenu(Menu.buildFromTemplate([{label:"喵言喵语 · Gemini 桌宠",enabled:false},{label:"显示 / 唤回挂件",click:recall},{label:"启动或切回 Antigravity",visible:require("node:fs").existsSync(suiteLauncher),click:launchSuite},{label:"重启挂件",click:()=>{app.relaunch();app.quit();}},{label:"壁纸与挂件设置",click:()=>openSettings(panelTab||"skin")},{label:"关闭皮肤并恢复原样",click:()=>dream.setEnabled(false)},{type:"separator"},
   {label:"仅在 Antigravity 窗口内显示",type:"checkbox",checked:settings.get("hostWindowOnly"),click:()=>apply({hostWindowOnly:!settings.get("hostWindowOnly")})},
   {label:"画面陪伴互动",type:"checkbox",checked:settings.get("screenChat"),click:()=>apply({screenChat:!settings.get("screenChat")})},
+  {label:"读屏换新话题",enabled:settings.get("screenChat"),click:()=>screenChat.resetSession("manual")},
   {label:"显示气泡",type:"checkbox",checked:settings.get("bubbleOn"),click:()=>apply({bubbleOn:!settings.get("bubbleOn")})},
   {label:"桌面模式始终置顶",type:"checkbox",enabled:!settings.get("hostWindowOnly"),checked:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),click:()=>apply({alwaysOnTop:!settings.get("alwaysOnTop")})},
   {label:"鼠标穿透 · Ctrl+Alt+Shift+G 恢复",type:"checkbox",checked:settings.get("clickThrough"),click:()=>apply({clickThrough:!settings.get("clickThrough")})},
@@ -209,6 +210,7 @@ else{
   if(command==="screen-test"&&e.sender===panel?.webContents){void testScreenConnection();return;}
   if(command==="screen-dismiss"){screenChat.dismiss();return;}
   if(command==="screen-now"){void screenChat.run("",{reason:"manual",forceFresh:true});return;}
+  if(command==="screen-new-session"){screenChat.resetSession("manual");return;}
   if(command==="screen-clear-memory"&&e.sender===panel?.webContents){void screenChat.clearMemory();return;}
   if(command==="settings")openSettings();
   else if(command==="tab-widget"&&e.sender===panel?.webContents)openSettings("widget");
@@ -298,6 +300,7 @@ else{
    consecutiveErrors=0;lastStepEvent="done";lastStepAt=Date.now();
    sm.setPersistentState(running.size?"thinking":"idle");syncQuotaState();
    if(running.size===0)screenChat.notifyActivity("step-settled");
+   if(!recorded?.updated)setTimeout(()=>{if(!quitting)void quotaAdapter.openNativeQuota().catch(()=>{});},350).unref?.();
   }
   if(recorded){clearTimeout(saveTimer);saveTimer=setTimeout(()=>ledger.save(),1000);if(!step.historical&&!recorded.updated){sm.handleTurnSuccess();send("widget:step",{...recorded,silent:isScreenSession(step.sessionId)});}}
  });
@@ -306,6 +309,7 @@ else{
  adapter.on("status",status=>{source=status;if(!status.online)sm.setPersistentState("offline");else if(sm.persistentState==="offline")sm.setPersistentState(running.size?"thinking":"idle");syncQuotaState();publish();});
  app.on("second-instance",(_event,args)=>{
   if(args.includes("--quit")){app.quit();return;}
+  void dream.wake();
   if(args.includes("--enable")||args.includes("--disable"))void dream.setEnabled(args.includes("--enable"));
   if(args.includes("--wallpaper-settings"))openSettings("skin");
   else if(!args.includes("--background"))recall();
@@ -319,16 +323,21 @@ else{
   }catch{}
  }
  app.whenReady().then(()=>{
-  if(!process.argv.some(arg=>arg.startsWith("--data-dir=")))void require("../domain/install-host-addons.cjs").installHostAddons().catch(error=>console.warn("Antigravity 扩展安装失败：",error.message));
-  void purgeScreenCaptures();screenshotCleanupTimer=setInterval(purgeScreenCaptures,10*60*1000);
-  void refreshRelease();updateTimer=setInterval(refreshRelease,6*60*60*1000);
-  createWindow();screenChat.configure(settings.getAll());void screenChat.refreshMemoryStats();if(process.argv.includes("--wallpaper-settings"))openSettings("skin");tray=new Tray(nativeImage.createFromPath(path.join(__dirname,"../../assets/character-packs/gemini-star-v1/frames/idle.png")).resize({width:24,height:24}));
+  createWindow();screenChat.configure(settings.getAll());if(process.argv.includes("--wallpaper-settings"))openSettings("skin");tray=new Tray(nativeImage.createFromPath(path.join(__dirname,"../../assets/character-packs/gemini-star-v1/frames/idle.png")).resize({width:24,height:24}));
   tray.setToolTip("喵言喵语 · Antigravity");tray.on("double-click",()=>openSettings());updateMenu();
   globalShortcut.register("CommandOrControl+Alt+G",recall);globalShortcut.register("CommandOrControl+Alt+Shift+G",()=>{apply({clickThrough:false});recall();});
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());
-  // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
-  if(process.platform==="win32")hostGuard=new HostGuard({onEvent:status=>{if(status.state!=="connected")recoveryLog("host-connection "+status.state+" "+status.message);}}).start();
-  audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));adapter.start();quotaAdapter.start();
+  audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));
+  const releaseDelay=setTimeout(()=>{void refreshRelease();updateTimer=setInterval(refreshRelease,6*60*60*1000);updateTimer.unref?.();},60000);releaseDelay.unref?.();
+  setTimeout(()=>{
+   if(!process.argv.some(arg=>arg.startsWith("--data-dir=")))void require("../domain/install-host-addons.cjs").installHostAddons().catch(error=>console.warn("Antigravity 扩展安装失败：",error.message));
+   void purgeScreenCaptures();screenshotCleanupTimer=setInterval(purgeScreenCaptures,10*60*1000);
+   void screenChat.refreshMemoryStats();
+   // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
+   if(process.platform==="win32")hostGuard=new HostGuard({onEvent:status=>{if(status.state==="connected"||status.state==="connecting")void dream.wake(12000);if(status.state!=="connected")recoveryLog("host-connection "+status.state+" "+status.message);}}).start();
+   quotaAdapter.start();
+   void ledger.load().then(()=>{adapter.start({async:true});});
+  },100);
   recoveryTimer=setInterval(()=>{if(!win||win.isDestroyed()){show();return;}if(settings.get("hostWindowOnly"))foreground.start(win.getNativeWindowHandle());},2000);
   // Adaptive visual check interval based on uptime
   uptimeCheckTimer=setInterval(()=>{

@@ -1,3 +1,11 @@
+## 0.2.21 · 动态壁纸极速启动、读屏拟人化升级与额度顺滑刷新 / 2026-12-07
+
+- 新增仅监听本机回环并校验随机令牌的本地资源服务 `AssetServer`，动态 H5 壁纸、大尺寸图片、HTTP Range 视频与回复贴纸改为流式直载，不再通过超大内联字符串阻塞宿主注入；启动时先探针确认宿主布局与根容器再注入，避免反复无效发送。
+- 优化 `h5:carbon-c06` 动态壁纸：优先解码主态画面秒出首帧并先显示预览底图过渡，次级大图与离屏缓存延迟加载；桌宠账本改为异步加载并采用时间片扫描日志，Wallpaper Engine 改为按需检测。
+- 读屏互动重塑语气与人话化约束：禁用英文技术缩写与工程师术语，加入自然猫娘口癖（“喵/捏/呀/啦”）；新增连续 6 轮或切窗/闲置自动换新话题机制与手动「换个新话题」入口，配合无回应退避与轻量截图压缩显著减少额度消耗。
+- 额度刷新启用宿主 CDP 长连接复用与页内服务引用缓存，手动刷新防抖缩至 400ms 且对话完成自动预刷；为主气泡与读屏额度条、百分比数字加入平滑升降缓动与高亮残影动效。
+- Windows 安装包精简为单一一体化 `StarWidget-Setup-0.2.21-x64.exe`（内置桌宠挂件与织梦壁纸皮肤完整引擎）。
+
 ## 0.2.17
 - Four-page widget with Gemini quota, latest model step, daily usage and a 15-day token chart with context.
 - Screen companions support manual and automatic interactions, short contextual replies, local memory, quota-aware cadence and Gemini 4 Hydrogen Low through Antigravity CLI.

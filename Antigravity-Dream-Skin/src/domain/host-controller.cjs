@@ -1,8 +1,17 @@
 const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { discover, Cdp } = require("../../../shared/host.cjs");
 const { installTheme } = require("../host/theme.cjs");
 const { syncReplyStickers } = require("../host/reply-stickers.cjs");
-const path = require("node:path");
+const { AssetServer } = require("./asset-server.cjs");
+
+function defaultDevToolsDir() {
+  if (process.platform === "darwin") return path.join(os.homedir(), "Library/Application Support/Antigravity");
+  if (process.platform === "win32") return path.join(process.env.APPDATA || path.join(os.homedir(), "AppData/Roaming"), "Antigravity");
+  return path.join(os.homedir(), ".config/Antigravity");
+}
+
 class HostController {
   constructor(loader, onStatus, options = {}) {
     this.owner = require("node:crypto").randomUUID();
@@ -13,10 +22,18 @@ class HostController {
     this.discover = options.discover || discover;
     this.createClient = options.createClient || (url => new Cdp(url));
     this.hint = options.hint || (() => null);
+    this.assetServer = options.assetServer !== undefined ? options.assetServer : (options.createClient ? null : new AssetServer());
+    this.watchDir = !options.discover && !options.createClient ? defaultDevToolsDir() : null;
+    this.watcher = null;
+    this.watchDebounce = null;
     this.connections = new Map();
     this.settings = { enabled: false };
     this.status = { connected: false, applied: false, message: "等待连接 Antigravity" };
     this.revision = 0;
+    this.fastUntil = 0;
+    this.wasConnected = false;
+    this.warming = null;
+    this.warmedKey = "";
   }
   report(value) {
     this.status = { ...this.status, ...value };
@@ -31,6 +48,55 @@ class HostController {
     }
     return this.inflight;
   }
+  wake(durationMs = 25000) {
+    if (this.stopping) return Promise.resolve();
+    this.fastUntil = Math.max(this.fastUntil, Date.now() + durationMs);
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    return this.tick().finally(() => {
+      if (!this.timer && !this.stopping) this.scheduleNext();
+    });
+  }
+  ensureWatcher() {
+    if (this.watcher || !this.watchDir || this.stopping) return;
+    try {
+      if (!fs.existsSync(this.watchDir)) return;
+      this.watcher = fs.watch(this.watchDir, { persistent: false }, (_event, filename) => {
+        if (this.stopping || !this.settings.enabled || this.status.applied) return;
+        if (filename && filename !== "DevToolsActivePort") return;
+        clearTimeout(this.watchDebounce);
+        this.watchDebounce = setTimeout(() => {
+          this.watchDebounce = null;
+          if (!this.stopping && this.settings.enabled && !this.status.applied) void this.wake(15000);
+        }, 20);
+        this.watchDebounce.unref?.();
+      });
+      this.watcher.on("error", () => {
+        try { this.watcher?.close(); } catch {}
+        this.watcher = null;
+      });
+      this.watcher.unref?.();
+    } catch {}
+  }
+  prewarm(settings) {
+    if (!settings.enabled || !this.resolveMedia || this.stopping) return;
+    const key = JSON.stringify([settings.wallpaperId, settings.fallbackWall, settings.weOnlyWhenRunning, settings.outputMode]);
+    if (this.warmedKey === key || this.warming) return;
+    this.warming = (async () => {
+      try {
+        const media = await this.resolveMedia(settings);
+        if (this.assetServer && media?.file) {
+          await this.assetServer.ensureStarted();
+          await this.buildPayload(settings, media, true);
+        }
+        this.warmedKey = key;
+      } catch {} finally {
+        this.warming = null;
+      }
+    })();
+  }
   async drain() {
     let revision;
     do {
@@ -40,6 +106,7 @@ class HostController {
   }
   async runTick(revision) {
     const settings = { ...this.settings };
+    this.ensureWatcher();
     const found = await this.discover();
     if (revision !== this.revision || this.stopping) return;
     const targets = found?.targets || (found?.target ? [found.target] : []);
@@ -51,9 +118,15 @@ class HostController {
       }
     }
     if (!urls.size) {
+      if (this.wasConnected) {
+        this.wasConnected = false;
+        this.fastUntil = Math.max(this.fastUntil, Date.now() + 20000);
+      }
+      this.prewarm(settings);
       this.report({connected:false,applied:false,message:this.hint() || "请先打开 Antigravity，检测到后自动连接"});
       return;
     }
+    this.wasConnected = true;
     let media;
     try {
       media = settings.enabled && this.resolveMedia ? await this.resolveMedia(settings) : null;
@@ -72,27 +145,67 @@ class HostController {
     if (status) this.report({...status,applied:applied===urls.size,message:urls.size>1&&settings.enabled?
       `已应用 ${applied}/${urls.size} 个 Antigravity 窗口 · ${status.message}`:status.message});
   }
+  async buildPayload(settings, media, useUrls) {
+    if (!useUrls || !this.assetServer || !media?.file) {
+      return this.loader.payload(settings, media);
+    }
+    await this.assetServer.ensureStarted();
+    const base = this.loader.payload(settings, media, { inline: false });
+    const stamp = media.stamp || base.mediaKey;
+    if (media.kind === "html") {
+      base.htmlUrl = this.assetServer.registerFile(media.file, stamp, "html", "text/html; charset=utf-8");
+      if (media.poster && fs.existsSync(media.poster)) {
+        base.posterUrl = this.assetServer.registerFile(media.poster, stamp + ":poster", "image");
+      }
+      return base;
+    }
+    if (media.kind === "video") {
+      base.videoUrl = this.assetServer.registerFile(media.file, stamp, "video", media.mime);
+      if (media.poster && fs.existsSync(media.poster)) {
+        base.posterUrl = this.assetServer.registerFile(media.poster, stamp + ":poster", "image");
+      }
+      return base;
+    }
+    const size = media.size ?? (() => { try { return fs.statSync(media.file).size; } catch { return 0; } })();
+    if (size > 128 * 1024) {
+      base.imageUrl = this.assetServer.registerFile(media.file, stamp, "image", media.mime);
+      return base;
+    }
+    return this.loader.payload(settings, media);
+  }
+  async syncStickers(client) {
+    if (!this.assistantStickers) return;
+    const enabled = this.assistantStickers() === true;
+    const expectedOrigin = this.assetServer ? this.assetServer.urlFor("stickers/") : "inline";
+    const state = await client.evaluate("({installed:!!window.__starSuiteReplyStickers,origin:window.__starSuiteStickerOrigin||null})");
+    if (enabled && state.installed && state.origin === expectedOrigin) return;
+    if (!enabled && !state.installed) return;
+    let payload = null;
+    if (enabled) {
+      const dir = path.join(__dirname, "../../assets/reply-stickers");
+      if (this.assetServer) {
+        await this.assetServer.ensureStarted();
+        payload = this.assetServer.registerStickers(dir);
+      } else {
+        if (!this.stickerAssets) {
+          this.stickerAssets = fs.readdirSync(dir).filter(name => /^\d{2}\.webp$/.test(name)).sort()
+            .map(name => "data:image/webp;base64," + fs.readFileSync(path.join(dir, name)).toString("base64"));
+          if (this.stickerAssets.length !== 64) throw Error("内置表情包不完整");
+        }
+        payload = this.stickerAssets;
+      }
+    }
+    await client.evaluate("window.__starSuiteStickerOrigin=" + (enabled ? JSON.stringify(expectedOrigin) : "null") + ";(" + syncReplyStickers.toString() + ")(" + JSON.stringify(payload) + ")");
+  }
   async applyTarget(connection, settings, media, revision) {
     const {client}=connection;
     try {
       const current = await client.evaluate(
-        "({ready:document.readyState,themed:!!window.__agyDreamSkinV2?.status().applied,mediaKey:window.__agyDreamSkinV2?.status().mediaKey,owner:window.__agyDreamSkinV2?.owner})"
+        "({ready:document.readyState,themed:!!window.__agyDreamSkinV2?.status().applied,mediaKey:window.__agyDreamSkinV2?.status().mediaKey,owner:window.__agyDreamSkinV2?.owner,hasRoot:!!((document.querySelector('#root,#app,#agy-app,main')?.getBoundingClientRect().height||0)>innerHeight*.4||[...(document.body?.children||[])].some(el=>!el.id.startsWith('agy-dream')&&el.getBoundingClientRect().height>innerHeight*.4))})"
       );
       if (revision !== this.revision || this.stopping) return;
-      if(this.assistantStickers){
-        const enabled=this.assistantStickers()===true;
-        const installed=await client.evaluate("!!window.__starSuiteReplyStickers");
-        if(enabled!==installed){
-          if(enabled&&!this.stickerAssets){
-            const dir=path.join(__dirname,"../../assets/reply-stickers");
-            this.stickerAssets=fs.readdirSync(dir).filter(name=>/^\d{2}\.webp$/.test(name)).sort()
-              .map(name=>"data:image/webp;base64,"+fs.readFileSync(path.join(dir,name)).toString("base64"));
-            if(this.stickerAssets.length!==64)throw Error("内置表情包不完整");
-          }
-          await client.evaluate("("+syncReplyStickers.toString()+")("+JSON.stringify(enabled?this.stickerAssets:null)+")");
-        }
-      }
       if (!settings.enabled) {
+        await this.syncStickers(client).catch(() => {});
         if (current.themed && current.owner === this.owner) {
           await client.evaluate("window.__agyDreamSkinV2?.destroy()");
         }
@@ -107,23 +220,45 @@ class HostController {
       if (current.themed && current.owner !== this.owner) {
         return { connected: true, applied: false, message: "已连接 · 皮肤由另一个运行实例管理" };
       }
+      if (!current.themed && current.hasRoot === false) {
+        return { connected: true, applied: false, reason: "unsupported-root", message: "已连接 · 等待宿主界面布局就绪" };
+      }
       if (revision !== this.revision || this.stopping) return;
       const signature = JSON.stringify([settings, media?.id, media?.file, media?.stamp]);
 
       if (!current.themed || signature !== connection.signature || current.mediaKey!==connection.mediaKey) {
-        const paint=async (item,existing=false)=>{
-          const payload={...this.loader.payload(settings,item),owner:this.owner};
-          if(existing){delete payload.image;delete payload.video;delete payload.html;delete payload.glassPoster;}
+        const paint=async (item,existing=false,useUrls=!!this.assetServer)=>{
+          const raw=existing
+            ? this.loader.payload(settings,item,{inline:false})
+            : await this.buildPayload(settings,item,useUrls);
+          const payload={...raw,owner:this.owner};
+          if(existing){delete payload.image;delete payload.imageUrl;delete payload.video;delete payload.videoUrl;delete payload.html;delete payload.htmlUrl;delete payload.posterUrl;delete payload.glassPoster;}
           return client.evaluate("("+installTheme.toString()+")("+JSON.stringify(payload)+")");
         };
         let result,shown=media;
         try{
           if(media?.kind==="video"&&current.mediaKey===media.stamp&&current.themed){
-            result=await paint({...media,staged:true},true);
+            result=await paint({...media,staged:true},true,false);
+          }else if(media?.kind==="video"&&this.assetServer){
+            try{
+              result=await paint(media,false,true);
+            }catch(error){
+              if(revision!==this.revision||this.stopping||/解码失败/.test(error.message))throw error;
+              if(media.size<=180*1024*1024)result=await this.stageVideo(client,media,(item,ex)=>paint(item,ex,false),revision);
+              else throw Error("视频超过宿主播放上限");
+            }
           }else if(media?.kind==="video"&&media.size<=180*1024*1024){
-            result=await this.stageVideo(client,media,paint,revision);
+            result=await this.stageVideo(client,media,(item,ex)=>paint(item,ex,false),revision);
           }else if(media?.kind==="video")throw Error("视频超过宿主播放上限");
-          else result=await paint(media,current.themed&&current.mediaKey===media?.stamp);
+          else{
+            const sameMedia=current.themed&&current.mediaKey===media?.stamp;
+            try{
+              result=await paint(media,sameMedia,!!this.assetServer);
+            }catch(error){
+              if(!this.assetServer||sameMedia||revision!==this.revision||this.stopping)throw error;
+              result=await paint(media,false,false);
+            }
+          }
         }catch(error){
           if(revision!==this.revision||this.stopping)return;
           if(media?.kind!=="video"||!media.poster||media.poster===media.file)throw error;
@@ -134,7 +269,7 @@ class HostController {
             return connection.status;
           }
           shown={...media,file:media.poster,stamp:media.stamp+"-poster",kind:"image",previewFallback:true};
-          result=await paint(shown,current.themed&&current.mediaKey===shown.stamp);
+          result=await paint(shown,current.themed&&current.mediaKey===shown.stamp,!!this.assetServer);
         }
         connection.signature = signature;
         connection.mediaKey = shown?.stamp;
@@ -144,6 +279,9 @@ class HostController {
               ? "已连接 · 当前宿主布局未识别"+(result.build?" · "+result.build:"")+"，皮肤暂未应用"
               : "宿主布局已变化，等待重新应用"
         };
+      }
+      if (this.assistantStickers && revision === this.revision && !this.stopping) {
+        void this.syncStickers(client).catch(() => {});
       }
       return connection.status;
     } catch (error) {
@@ -189,25 +327,43 @@ class HostController {
       try{await client.evaluate("if(window.__agyDreamStagedVideo?.owner==="+owner+")delete window.__agyDreamStagedVideo;true");}catch{}
     }
   }
+  scheduleNext() {
+    if (this.stopping) return;
+    let delay = 2500;
+    if (this.settings.enabled && !this.status.applied) {
+      if (this.status.connected) delay = 120;
+      else if (Date.now() < this.fastUntil) delay = 180;
+    }
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.tick().finally(() => this.scheduleNext());
+    }, delay);
+    this.timer.unref?.();
+  }
   start(settings) {
     clearTimeout(this.timer);
+    this.timer = null;
     this.stopping = false;
-    const started=Date.now();
-    const schedule=()=>{
-      if(this.stopping)return;
-      const starting=this.settings.enabled&&!this.status.applied&&Date.now()-started<20000;
-      this.timer=setTimeout(()=>this.tick().finally(schedule),starting?300:2500);
-    };
-    this.update(settings).finally(schedule);
+    this.fastUntil = Date.now() + 25000;
+    this.ensureWatcher();
+    this.update(settings).finally(() => this.scheduleNext());
   }
   update(settings) {
     this.settings = { ...settings };
     this.revision++;
+    if (this.settings.enabled && !this.status.applied) {
+      this.fastUntil = Math.max(this.fastUntil, Date.now() + 20000);
+    }
     return this.tick();
   }
   async stop() {
     this.stopping = true;
     clearTimeout(this.timer);
+    this.timer = null;
+    clearTimeout(this.watchDebounce);
+    this.watchDebounce = null;
+    try { this.watcher?.close(); } catch {}
+    this.watcher = null;
     try { await this.inflight; } catch {}
     await Promise.allSettled([...this.connections.values()].map(async ({client})=>{
       try {
@@ -215,6 +371,7 @@ class HostController {
       } finally {client.close();}
     }));
     this.connections.clear();
+    if (this.assetServer) await this.assetServer.close();
   }
 }
 module.exports = { HostController };

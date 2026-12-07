@@ -175,3 +175,48 @@ test('screen chat supports tone settings, mood tags, sanitized context, flashbac
   assert.equal(chat.state.memoryCount,0);
  }finally{chat.stop();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
+
+test('screen chat enforces human-friendly non-jargon prompt, auto-rotates session cap/window change, and backs off idle polls',async()=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+ const {ScreenChat,TONE_PROFILES}=require('../src/domain/screen-chat.cjs');
+ assert.match(TONE_PROFILES.warm,/喵/);
+ assert.match(TONE_PROFILES.warm,/捏/);
+ assert.match(TONE_PROFILES.warm,/CDP|英文技术缩写/);
+
+ const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'star-rotate-'));
+ let clock=1000,frame=0,source='win:1';
+ const prompts=[];
+ const chat=new ScreenChat({
+  dataDir,now:()=>clock,maxSessionTurns:2,
+  capture:async()=>({image:Buffer.from('frame-'+(++frame)),source}),
+  isAvailable:()=>true,
+  onUpdate:()=>{},
+  ask:async({text})=>{prompts.push(text);return '[happy] 这一步顺顺利利捏~';}
+ });
+ try{
+  chat.configure({screenChat:true,screenChatTone:'warm',screenChatSeconds:60});
+  assert.equal(await chat.run('',{reason:'manual'}),true);
+  assert.equal(chat.state.turn.sessionTurns,1);
+  assert.equal(chat.state.turn.freshSession,false);
+
+  assert.equal(await chat.run('真开心喵'),true);
+  assert.equal(chat.state.turn.sessionTurns,2);
+  assert.match(prompts[1],/最近的对话记忆/);
+
+  clock+=5000;
+  assert.equal(await chat.run('',{reason:'manual'}),true);
+  assert.equal(chat.state.turn.sessionTurns,1);
+  assert.equal(chat.state.turn.freshSession,true);
+  assert.doesNotMatch(prompts[2],/最近的对话记忆/);
+
+  source='win:2';
+  clock+=120000;
+  assert.equal(await chat.run('',{reason:'periodic'}),true);
+  assert.equal(chat.state.turn.sessionTurns,1);
+  assert.equal(chat.state.turn.freshSession,true);
+  assert.equal(chat.unansweredAutoTurns,1);
+
+  chat.resetSession('manual');
+  assert.equal(chat.state.sessionTurns,0);
+ }finally{chat.stop();fs.rmSync(dataDir,{recursive:true,force:true});}
+});

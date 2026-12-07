@@ -71,3 +71,42 @@ test("oversized log lines cannot turn their tail into a model event; rotated cur
  let status;a.on("status",value=>status=value);a.filePath=dir;a.scan();
  assert.equal(status.online,false);assert.equal(status.files,0);
 });
+
+test("deferred UsageLedger async load preserves pre-recorded live steps and guards save", async () => {
+ const file = path.join(tmp(), "usage-v2.json");
+ const now = () => new Date("2026-12-07T12:00:00+08:00");
+ const seed = new UsageLedger({ storagePath: file, now });
+ seed.recordStep({ sessionId: "old", step_index: 1, status: "DONE", created_at: now().toISOString(), input_tokens: 10, cache_read_tokens: 0, output_tokens: 5 });
+ seed.save();
+
+ const deferred = new UsageLedger({ storagePath: file, now, deferLoad: true });
+ assert.equal(deferred.records.size, 0);
+ assert.equal(deferred.loaded, false);
+ deferred.recordStep({ sessionId: "live", step_index: 2, status: "DONE", created_at: now().toISOString(), input_tokens: 3, cache_read_tokens: 0, output_tokens: 2 });
+ await deferred.load();
+ assert.equal(deferred.loaded, true);
+ assert.equal(deferred.records.size, 2);
+
+ const saveBeforeLoad = new UsageLedger({ storagePath: file, now, deferLoad: true });
+ saveBeforeLoad.recordStep({ sessionId: "extra", step_index: 3, status: "DONE", created_at: now().toISOString(), input_tokens: 1, cache_read_tokens: 0, output_tokens: 1 });
+ saveBeforeLoad.save();
+ assert.equal(new UsageLedger({ storagePath: file, now }).records.size, 2);
+});
+
+test("TranscriptAdapter scanAsync slices work across turns and cleans up on stop", async () => {
+ const file = path.join(tmp(), "transcript_full.jsonl");
+ const step1 = { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: new Date().toISOString(), input_tokens: 2, cache_read_tokens: 0, output_tokens: 3 };
+ fs.writeFileSync(file, JSON.stringify(step1) + "\n");
+ const adapter = new TranscriptAdapter({ filePath: file, pollMs: 5000 });
+ const liveEvents = [];
+ adapter.on("turnDone", e => { if (!e.historical) liveEvents.push(e); });
+ await adapter.scanAsync({ sliceMs: 1 });
+ assert.equal(liveEvents.length, 0);
+ fs.appendFileSync(file, JSON.stringify({ ...step1, step_index: 2 }) + "\n");
+ await adapter.scanAsync({ sliceMs: 1 });
+ assert.equal(liveEvents.length, 1);
+ assert.equal(liveEvents[0].step_index, 2);
+ adapter.start({ async: true });
+ adapter.stop();
+ assert.equal(adapter.timer, null);
+});

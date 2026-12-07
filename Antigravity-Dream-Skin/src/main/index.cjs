@@ -41,7 +41,8 @@ function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homed
  // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
  const hostGuard=new HostGuard({onEvent:()=>{try{controller.tick();}catch{}}});
  const controller=new HostController(loader,sendState,{assistantStickers,hint:()=>process.platform==="darwin"?"请退出 Antigravity 后，从这里点击联动启动":hostGuard.hint,resolveMedia:async state=>{
-  if(state.wallpaperId==="we:auto"||state.wallpaperId.startsWith("we:")&&!library.workshop.length)await library.refresh();
+  if(state.wallpaperId==="we:auto")await library.refresh({force:false,needWorkshop:false,needRunning:state.weOnlyWhenRunning===true});
+  else if(state.wallpaperId.startsWith("we:")&&!library.weFolder(state.wallpaperId))await library.refresh({force:false,needWorkshop:false,needRunning:false});
   if(state.wallpaperId.startsWith("we:"))await library.prepare(state);
   const media=library.resolve(state);
   if(!media)throw Error("壁纸资源不可用");
@@ -62,7 +63,7 @@ function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homed
   win.on("closed",()=>{win=null;app.quit();});
  }
  const trusted=e=>{const window=windowForSkin();return window&&!window.isDestroyed()&&e.sender===window.webContents;};
- ipcMain.handle("dream:get",e=>trusted(e)?snapshot():null);
+ ipcMain.handle("dream:get",e=>{if(!trusted(e))return null;if(!library.workshopCheckedAt)void library.refresh(false).then(sendState);return snapshot();});
  ipcMain.handle("dream:save",async(e,partial)=>{if(!trusted(e))return null;const allowed=Object.fromEntries(Object.entries(partial||{}).filter(([k])=>["enabled","fallbackWall","weOnlyWhenRunning","wallpaperId","favorites","wallPresets",...presets].includes(k)));settings.update(allowed);await controller.update(settings.getAll());return snapshot();});
  ipcMain.on("dream:opacity",(event,value)=>{
   if(trusted(event)&&typeof value==="number"&&Number.isFinite(value))controller.previewOpacity(Math.max(0,Math.min(100,value)));
@@ -118,15 +119,16 @@ function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homed
   return{...snapshot(),message};
  });
  ipcMain.on("dream:quit",e=>{if(trusted(e))app.quit();});
- if(!panel)app.on("second-instance",(_event,args)=>{if(args.includes("--quit")){app.quit();return;}if(args.includes("--enable")||args.includes("--disable")){settings.update({enabled:args.includes("--enable")});controller.update(settings.getAll());}if(!args.includes("--background"))show();});
+ if(!panel)app.on("second-instance",(_event,args)=>{if(args.includes("--quit")){app.quit();return;}if(args.includes("--enable")||args.includes("--disable")){settings.update({enabled:args.includes("--enable")});void controller.update(settings.getAll());}else{void controller.wake();}if(!args.includes("--background"))show();});
  app.whenReady().then(()=>{
   if(!panel&&!args.includes("--background"))show();
-  if(!panel&&process.platform==="win32")hostGuard.start();
   controller.start(settings.getAll());
-  void library.refresh(true).then(sendState);
+  if(!panel&&process.platform==="win32")hostGuard.start();
+  if(!panel&&!args.includes("--background"))void library.refresh(true).then(sendState);
+  else{const t=setTimeout(()=>void library.refresh(true).then(sendState),2500);t.unref?.();}
  });
  app.on("before-quit",e=>{if(quitting)return;e.preventDefault();quitting=true;hostGuard.stop();controller.stop().finally(()=>app.quit());});
- return {refresh:()=>controller.tick(),setEnabled:async enabled=>{settings.update({enabled});await controller.update(settings.getAll());}};
+ return {refresh:()=>controller.tick(),wake:()=>controller.wake(),setEnabled:async enabled=>{settings.update({enabled});await controller.update(settings.getAll());}};
 }
 module.exports={initializeDreamSkin};
 const entry=process.argv.slice(1).find(arg=>arg&&!arg.startsWith("-"));

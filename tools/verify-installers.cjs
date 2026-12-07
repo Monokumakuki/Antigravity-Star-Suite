@@ -4,7 +4,7 @@ const root=path.resolve(__dirname,'..'),version=require('../package.json').versi
 const testRoot=fs.mkdtempSync(path.join(root,'dist','安装验证-')),checks=[];
 const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
 (async()=>{
- for(const [kind,name,exe] of [['Widget','StarWidget','StarWidget.exe'],['Skin','DreamSkin','DreamSkin.exe']]){
+ for(const [kind,name,exe] of [['Widget','StarWidget','StarWidget.exe']]){
   const setup=path.join(root,'dist/installers',name+'-Setup-'+version+'-x64.exe'),dir=path.join(testRoot,kind);
   execFileSync(setup,['--sandbox-install',dir],{env,timeout:180000});
   assert(fs.existsSync(path.join(dir,exe)));assert.equal(fs.readFileSync(path.join(dir,'.starsuite-install'),'utf8'),kind);

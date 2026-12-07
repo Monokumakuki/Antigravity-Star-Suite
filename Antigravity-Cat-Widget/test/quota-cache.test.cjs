@@ -66,3 +66,41 @@ test('stopping inside change listener cannot leave a scheduled poll',async()=>{
  let schedules=0;class Client{async evaluate(){return {cacheAvailable:true,fiveHour:100};}close(){}}
  const a=new HostQuotaAdapter({discover:async()=>({target:{webSocketDebuggerUrl:'ws://127.0.0.1/test'}}),Client,setTimer:()=>schedules++,clearTimer:()=>{}});a.once('change',()=>a.stop());a.start();while(a.busy)await new Promise(r=>setImmediate(r));assert.equal(schedules,0);
 });
+
+test('persistent quota adapter reuses connection for fast manual refreshes, queues busy clicks, and caches host service',async()=>{
+ const vm=require('node:vm'),{queryHostQuota}=require('../src/adapters/host-quota.cjs');
+ let discoveries=0,clients=0,evals=0,failNext=false,now=10000;
+ class Client{
+  constructor(){clients++;this.closed=false;}
+  async evaluate(){
+   evals++;
+   if(failNext){failNext=false;throw Error('ws dropped');}
+   return {cacheAvailable:true,fiveHour:70-evals,weekly:80};
+  }
+  close(){this.closed=true;}
+ }
+ const a=new HostQuotaAdapter({
+  persistent:true,manualCooldownMs:200,now:()=>now,Client,
+  discover:async()=>{discoveries++;return {target:{webSocketDebuggerUrl:'ws://127.0.0.1/fast'}};}
+ });
+ a.active=true;
+ await a.tick();
+ now+=300;
+ await a.openNativeQuota();
+ assert.equal(discoveries,1);assert.equal(clients,1);assert.equal(evals,2);assert.equal(a.snapshot.fiveHour,68);
+ failNext=true;now+=300;
+ await a.openNativeQuota();
+ assert.equal(discoveries,2);assert.equal(clients,2);assert.equal(a.snapshot.fiveHour,66);
+ a.stop();
+
+ // Verify browser-side service caching avoids repeated full-DOM scans while falling back if stale.
+ let domScans=0,rpcCalls=0;
+ const ctx={
+  window:{},
+  document:{querySelectorAll:()=>{domScans++;return [{__reactFiber$1:{memoizedProps:{value:{core:{cloudCodeService:{retrieveUserQuotaSummary:async()=>{rpcCalls++;return {groups:[{displayName:'Gemini Models',buckets:[{bucketId:'gemini-5h',remaining:{case:'remainingFraction',value:.5}}]}]};}}}}}}}];}}
+ };
+ const first=await vm.runInNewContext('('+queryHostQuota.toString()+')(()=>({}))',ctx);
+ const second=await vm.runInNewContext('('+queryHostQuota.toString()+')(()=>({}))',ctx);
+ assert.equal(first.fiveHour,50);assert.equal(second.fiveHour,50);
+ assert.equal(domScans,1);assert.equal(rpcCalls,2);
+});

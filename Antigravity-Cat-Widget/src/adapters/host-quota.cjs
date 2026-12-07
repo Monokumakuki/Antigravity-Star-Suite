@@ -30,6 +30,25 @@ function readHostQuota(){
 }
 // Uses only the logged-in host's quota service; no credentials or conversation data leave the host.
 async function queryHostQuota(readCache){
+ const extract=groups=>{
+  const group=Array.isArray(groups)&&groups.find(g=>g?.displayName==='Gemini Models');
+  if(!group)throw Error('Gemini quota group unavailable');
+  const result={cacheAvailable:true,fiveHour:null,weekly:null,fetchedAt:null};
+  for(const bucket of group.buckets||[]){
+   const key=bucket.bucketId==='gemini-5h'?'fiveHour':bucket.bucketId==='gemini-weekly'?'weekly':null;
+   const value=bucket.remaining?.case==='remainingFraction'?bucket.remaining.value:null;
+   if(key&&!bucket.disabled&&typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=1)result[key]=value*100;
+  }
+  return result;
+ };
+ const tryService=async svc=>{
+  const payload=await svc.retrieveUserQuotaSummary(undefined,false);
+  return extract(payload?.response?.groups??payload?.groups);
+ };
+ if(typeof window!=='undefined'&&typeof window.__starQuotaSvc?.retrieveUserQuotaSummary==='function'){
+  try{return await tryService(window.__starQuotaSvc);}
+  catch{window.__starQuotaSvc=null;}
+ }
  const seen=new Set();
  if(typeof document!=='undefined')for(const el of document.querySelectorAll('body *')){
   let fiber=el[Object.keys(el).find(k=>k.startsWith('__reactFiber$'))];
@@ -37,34 +56,43 @@ async function queryHostQuota(readCache){
    seen.add(fiber);
    const service=fiber.memoizedProps?.value?.core?.cloudCodeService;
    if(typeof service?.retrieveUserQuotaSummary!=='function')continue;
-   let group;
-   try{
-    const payload=await service.retrieveUserQuotaSummary(undefined,false);
-    const groups=payload?.response?.groups??payload?.groups;
-    group=Array.isArray(groups)&&groups.find(g=>g?.displayName==='Gemini Models');
-    if(!group)throw Error('Gemini quota group unavailable');
-   }catch(error){
+   if(typeof window!=='undefined')window.__starQuotaSvc=service;
+   try{return await tryService(service);}
+   catch(error){
+    if(typeof window!=='undefined'&&window.__starQuotaSvc===service)window.__starQuotaSvc=null;
     const cached=readCache();
     if([cached?.fiveHour,cached?.weekly].some(Number.isFinite))return {...cached,fromCache:true};
     throw error;
    }
-   const result={cacheAvailable:true,fiveHour:null,weekly:null,fetchedAt:null};
-   for(const bucket of group.buckets||[]){
-    const key=bucket.bucketId==='gemini-5h'?'fiveHour':bucket.bucketId==='gemini-weekly'?'weekly':null;
-    const value=bucket.remaining?.case==='remainingFraction'?bucket.remaining.value:null;
-    if(key&&!bucket.disabled&&typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=1)result[key]=value*100;
-   }
-   return result;
   }
  }
  const cached=readCache();
  return {...cached,fromCache:true};
 }
 class HostQuotaAdapter extends EventEmitter{
- constructor(options={}){super();this.discover=options.discover||discover;this.Client=options.Client||Cdp;this.now=options.now||Date.now;this.snapshot={fiveHour:null,weekly:null,fetchedAt:null,online:false};this.active=false;this.failures=0;this.generation=0;this.setTimer=options.setTimer||setTimeout;this.clearTimer=options.clearTimer||clearTimeout;} 
+ constructor(options={}){super();this.discover=options.discover||discover;this.Client=options.Client||Cdp;this.now=options.now||Date.now;this.snapshot={fiveHour:null,weekly:null,fetchedAt:null,online:false};this.active=false;this.failures=0;this.generation=0;this.setTimer=options.setTimer||setTimeout;this.clearTimer=options.clearTimer||clearTimeout;this.persistClient=options.persistent===true;this.manualCooldownMs=Number.isFinite(options.manualCooldownMs)?options.manualCooldownMs:400;this.persistentClient=null;this.pendingManual=false;}
  start(){if(this.active)return;this.active=true;this.generation++;this.failures=0;this.tick();}
- async tick(){if(this.busy||!this.active)return;this.busy=true;this.clearTimer(this.timer);const generation=this.generation;let c,ready=false;const current=()=>this.active&&generation===this.generation;
-  try{const host=await this.discover();if(!current())return;if(!host){this.snapshot={...this.snapshot,status:'waiting-host'};throw new Error('offline');}if(this.hostIdentity&&this.hostIdentity!==host.target.webSocketDebuggerUrl){this.snapshot={fiveHour:null,weekly:null,fetchedAt:null,online:false};this.sampleAt=null;}this.hostIdentity=host.target.webSocketDebuggerUrl;c=new this.Client(host.target.webSocketDebuggerUrl);this.client=c;this.snapshot={...this.snapshot,status:'querying'};this.emit('refreshing',this.snapshot);if(!current())return;const sample=await c.evaluate('('+queryHostQuota.toString()+')('+readHostQuota.toString()+')');if(!current())return;
+ async tick(){if(this.busy||!this.active)return;this.busy=true;this.clearTimer(this.timer);const generation=this.generation;let c=null,reused=false,ready=false;const current=()=>this.active&&generation===this.generation;
+  try{
+   const expr='('+queryHostQuota.toString()+')('+readHostQuota.toString()+')';
+   let sample;
+   if(this.persistClient&&this.persistentClient&&!this.persistentClient.closed&&this.hostIdentity){
+    reused=true;c=this.persistentClient;
+    this.snapshot={...this.snapshot,status:'querying'};this.emit('refreshing',this.snapshot);
+    try{sample=await c.evaluate(expr);}
+    catch{c.close();if(this.persistentClient===c)this.persistentClient=null;reused=false;c=null;}
+   }
+   if(!reused){
+    const host=await this.discover();if(!current())return;
+    if(!host){this.snapshot={...this.snapshot,status:'waiting-host'};throw new Error('offline');}
+    if(this.hostIdentity&&this.hostIdentity!==host.target.webSocketDebuggerUrl){this.snapshot={fiveHour:null,weekly:null,fetchedAt:null,online:false};this.sampleAt=null;}
+    this.hostIdentity=host.target.webSocketDebuggerUrl;c=new this.Client(host.target.webSocketDebuggerUrl);
+    if(this.persistClient)this.persistentClient=c;else this.client=c;
+    this.snapshot={...this.snapshot,status:'querying'};this.emit('refreshing',this.snapshot);
+    if(!current())return;
+    sample=await c.evaluate(expr);
+   }
+   if(!current())return;
    ready=Boolean(sample?.cacheAvailable)&&[sample.fiveHour,sample.weekly].some(v=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=100);
    if(!ready){
     if(this.sampleAt!==null&&this.sampleAt!==undefined)this.snapshot={...this.snapshot,online:true,cached:true,stale:this.now()-this.sampleAt>=300000};
@@ -73,16 +101,19 @@ class HostQuotaAdapter extends EventEmitter{
    }
    this.sampleAt=this.now();
    if(current())this.snapshot={status:sample.fromCache?'native-cache':'ready',fiveHour:typeof sample?.fiveHour==='number'&&sample.fiveHour>=0&&sample.fiveHour<=100?sample.fiveHour:null,weekly:typeof sample?.weekly==='number'&&sample.weekly>=0&&sample.weekly<=100?sample.weekly:null,cached:sample.fromCache===true,stale:sample.fromCache===true&&(!sample.fetchedAt||this.now()-sample.fetchedAt>=300000),observedAt:this.sampleAt,fetchedAt:typeof sample?.fetchedAt==='number'?sample.fetchedAt:null,online:true};
-  }catch{if(current())this.snapshot={...this.snapshot,status:this.snapshot.status==='waiting-host'?'waiting-host':'query-failed',online:false,cached:true,stale:true};}
-  finally{c?.close();this.client=null;this.busy=false;if(current()){this.failures=ready?0:Math.min(this.failures+1,5);this.emit('change',this.snapshot);if(current())this.timer=this.setTimer(()=>this.tick(),ready?30000:Math.min(30000,3000*2**(this.failures-1)));}else if(this.active)this.timer=this.setTimer(()=>this.tick(),0);}
+  }catch{if(this.persistentClient&&this.persistentClient===c){this.persistentClient.close();this.persistentClient=null;}if(current())this.snapshot={...this.snapshot,status:this.snapshot.status==='waiting-host'?'waiting-host':'query-failed',online:false,cached:true,stale:true};}
+  finally{if(!this.persistClient||this.persistentClient!==c){c?.close();this.client=null;}this.busy=false;if(current()){this.failures=ready?0:Math.min(this.failures+1,5);this.emit('change',this.snapshot);if(this.pendingManual){this.pendingManual=false;this.timer=this.setTimer(()=>this.tick(),0);}else if(current())this.timer=this.setTimer(()=>this.tick(),ready?30000:Math.min(30000,3000*2**(this.failures-1)));}else if(this.active)this.timer=this.setTimer(()=>this.tick(),0);}
  }
  async openNativeQuota(){
-  if(!this.active||this.busy||this.now()-(this.lastManualRefresh??-Infinity)<2000)return;
-  this.lastManualRefresh=this.now();
+  if(!this.active)return;
+  const now=this.now();
+  if(now-(this.lastManualRefresh??-Infinity)<this.manualCooldownMs)return;
+  this.lastManualRefresh=now;
+  if(this.busy){this.pendingManual=true;return;}
   return this.tick();
  }
 
- stop(){this.active=false;this.generation++;this.clearTimer(this.timer);this.client?.close();}
+ stop(){this.active=false;this.generation++;this.pendingManual=false;this.clearTimer(this.timer);this.client?.close();this.persistentClient?.close();this.persistentClient=null;}
 }
 module.exports={HostQuotaAdapter,readHostQuota,queryHostQuota};
 

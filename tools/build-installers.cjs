@@ -4,7 +4,7 @@ const root=path.resolve(__dirname,'..'),version=require('../package.json').versi
 const out=path.join(root,'dist/installers'),stage=path.join(root,'dist/installer-stage-'+Date.now());
 const runtime=path.dirname(require('electron')),csc=path.join(process.env.WINDIR,'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
 fs.mkdirSync(out,{recursive:true});fs.mkdirSync(stage,{recursive:true});
-for(const [kind,project,exe] of [['Widget','Antigravity-Cat-Widget','StarWidget.exe'],['Skin','Antigravity-Dream-Skin','DreamSkin.exe']]){
+for(const [kind,project,exe] of [['Widget','Antigravity-Cat-Widget','StarWidget.exe']]){
  const dir=path.join(stage,kind),app=path.join(dir,'resources/app');
  fs.cpSync(runtime,dir,{recursive:true,filter:f=>path.basename(f)!=='default_app.asar'});
  fs.renameSync(path.join(dir,'electron.exe'),path.join(dir,exe));fs.mkdirSync(app,{recursive:true});

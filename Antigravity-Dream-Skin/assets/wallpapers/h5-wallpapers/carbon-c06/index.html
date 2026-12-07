@@ -99,7 +99,9 @@
       return c;
     })();
 
-    const diaBgCache = (() => {
+    let diaBgCache = null;
+    function getDiaBgCache() {
+      if (diaBgCache) return diaBgCache;
       const c = document.createElement("canvas");
       c.width = W + 180; c.height = H;
       const g = c.getContext("2d");
@@ -111,8 +113,9 @@
         g.moveTo(x + H * 0.577, 0); g.lineTo(x, H);
       }
       g.stroke();
-      return c;
-    })();
+      diaBgCache = c;
+      return diaBgCache;
+    }
 
     const gridBgCache = [null, null];
     function getGridCache(isDia) {
@@ -137,11 +140,15 @@
     const BUF_W = parseInt(urlP.get("w") || "1920", 10) || 1920;
     const BUF_H = parseInt(urlP.get("h") || "1080", 10) || 1080;
     const BUF_SC = BUF_W / W;
-    const bufA = document.createElement("canvas"); bufA.width = BUF_W; bufA.height = BUF_H;
-    const ctxA = bufA.getContext("2d", { alpha: false });
-    const bufB = document.createElement("canvas"); bufB.width = BUF_W; bufB.height = BUF_H;
-    const ctxB = bufB.getContext("2d", { alpha: false });
-    const patB = ctx.createPattern(bufB, "no-repeat");
+    let bufA = null, ctxA = null, bufB = null, ctxB = null, patB = null;
+    function ensureBuffers() {
+      if (bufA && bufB && ctxA && ctxB) return;
+      bufA = document.createElement("canvas"); bufA.width = BUF_W; bufA.height = BUF_H;
+      ctxA = bufA.getContext("2d", { alpha: false });
+      bufB = document.createElement("canvas"); bufB.width = BUF_W; bufB.height = BUF_H;
+      ctxB = bufB.getContext("2d", { alpha: false });
+      patB = ctx.createPattern(bufB, "no-repeat");
+    }
     let mvShockU = -1; // -1 = use free 18s timer; [0..1) = exact beat-locked shock progress from MV audio!
 
     // Subtle paper/carbon grain tile
@@ -283,8 +290,36 @@
     const STATE_HOLD = 24.0;
     const SHOCK_CYCLE = 18.0;
 
+    let secondaryReady = false, secondaryPromise = null, pendingPhaseTarget = null;
+    function loadSecondaryAssets() {
+      if (secondaryReady) return Promise.resolve();
+      if (secondaryPromise) return secondaryPromise;
+      secondaryPromise = Promise.all([
+        loadImg(URIS.diamond),
+        loadImg(URIS.graphiteInv),
+        loadImg(URIS.diamondInv)
+      ]).then(([imB, imAInv, imBInv]) => {
+        imgs.diamond = imB;
+        imgs.graphiteInv = imAInv;
+        imgs.diamondInv = imBInv;
+        secondaryReady = true;
+        if (pendingPhaseTarget !== null && pendingPhaseTarget !== curState) {
+          const next = pendingPhaseTarget;
+          pendingPhaseTarget = null;
+          triggerPhaseShift(next);
+        }
+      });
+      return secondaryPromise;
+    }
     function triggerPhaseShift(target) {
       if (target === curState && !transActive) return;
+      ensureBuffers();
+      if (!secondaryReady) {
+        pendingPhaseTarget = target;
+        loadSecondaryAssets();
+        return;
+      }
+      pendingPhaseTarget = null;
       nextState = target;
       transActive = true;
       transP = 0;
@@ -431,7 +466,7 @@
           // DIAMOND sp3: Single-blit isometric lattice + Periodic Refractive Caustic Sweep!
           c.save();
           const drift = (t * 22) % 180;
-          c.drawImage(diaBgCache, -drift, 0);
+          c.drawImage(getDiaBgCache(), -drift, 0);
 
           c.translate(W * 0.56, H * 0.50); c.rotate(-0.5236);
           if (!fastInv) {
@@ -1255,6 +1290,7 @@
         c.restore();
       } else {
         // === DIAMOND sp³: MULTI-STAGE EPIC SHOCK (ARGON RADIAL SPEEDLINES + DIAMOND SHOCKWAVES + MARGIN BARS + DUAL easeInOutExpo INVERTED BLADES!) ===
+        ensureBuffers();
         ctxA.save(); ctxA.setTransform(BUF_SC, 0, 0, BUF_SC, 0, 0);
         drawSingleState(ctxA, true, t, now, false, 0);
         ctxA.restore();
@@ -1377,6 +1413,7 @@
 
     function drawHexPhaseTransition(c, t, now, p) {
       // Both outgoing & incoming states keep running ALL live animations uninterrupted at full 60fps!
+      ensureBuffers();
       ctxA.save(); ctxA.setTransform(BUF_SC, 0, 0, BUF_SC, 0, 0);
       drawSingleState(ctxA, curState === 1, t, now, false, 0);
       ctxA.restore();
@@ -1627,16 +1664,26 @@
       return true;
     };
 
-    Promise.all([
-      loadImg(URIS.graphite), loadImg(URIS.diamond),
-      loadImg(URIS.graphiteInv), loadImg(URIS.diamondInv)
-    ]).then(([imA, imB, imAInv, imBInv]) => {
-      imgs.graphite = imA; imgs.diamond = imB;
-      imgs.graphiteInv = imAInv; imgs.diamondInv = imBInv;
-      buildCarbonGhosts(imA);
-      resize(); ready = true; window.__CARBON_READY__ = true;
-      if (!location.search.includes("render=1")) requestAnimationFrame(loop);
-    });
+    if (location.search.includes("render=1")) {
+      ensureBuffers();
+      Promise.all([
+        loadImg(URIS.graphite), loadImg(URIS.diamond),
+        loadImg(URIS.graphiteInv), loadImg(URIS.diamondInv)
+      ]).then(([imA, imB, imAInv, imBInv]) => {
+        imgs.graphite = imA; imgs.diamond = imB;
+        imgs.graphiteInv = imAInv; imgs.diamondInv = imBInv;
+        secondaryReady = true;
+        buildCarbonGhosts(imA);
+        resize(); ready = true; window.__CARBON_READY__ = true;
+      });
+    } else {
+      loadImg(URIS.graphite).then((imA) => {
+        imgs.graphite = imA;
+        resize(); ready = true; window.__CARBON_READY__ = true;
+        requestAnimationFrame(loop);
+        setTimeout(() => { loadSecondaryAssets(); }, 1200);
+      });
+    }
   })();
   </script>
 </body>
