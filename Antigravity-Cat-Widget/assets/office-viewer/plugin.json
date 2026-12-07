@@ -1,0 +1,18 @@
+{
+  "name": "office-viewer",
+  "displayName": "Office 预览器",
+  "description": "Offline Office & PDF viewer for Antigravity side pane: preview Word (.docx/.doc), Excel (.xlsx/.xls/.csv/.tsv), PowerPoint (.pptx/.ppt), and PDF (.pdf) with outline, search, rotation, themes, speaker notes, and cross-platform actions.",
+  "version": "1.1.0",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "wflawyer",
+    "url": "https://github.com/wflawyer"
+  },
+  "homepage": "https://github.com/wflawyer/antigravity-office-viewer",
+  "repository": "https://github.com/wflawyer/antigravity-office-viewer",
+  "suggestedPrompts": [
+    "在侧边栏打开 Office 预览器，浏览我最近查看的文档",
+    "在侧边栏预览指定路径的 Word / Excel / PPT 文档",
+    "Open Office Viewer in the side pane and list Office files in this folder"
+  ]
+}

@@ -2,7 +2,7 @@
  const api=window.widgetApi,$=id=>document.getElementById(id);let data=await api.get(),active=null,generation=0;
  for(const p of data.presets){const o=document.createElement("option");o.value=p.id;o.textContent=p.label;$("soundSet").append(o);}
  $("tab-skin").onclick=()=>api.command("tab-skin");
- const keys=["hostWindowOnly","easterEggs","scale","alwaysOnTop","snap","reducedMotion","clickThrough","bubbleOn","turnCostOn","turnCostDurationMs","sound","soundSet","volume","manualQuota","manualPercent","manualWeeklyPercent","ignoreGithubUpdates","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
+ const keys=["hostWindowOnly","easterEggs","scale","alwaysOnTop","snap","reducedMotion","clickThrough","bubbleOn","turnCostOn","turnCostDurationMs","sound","soundSet","volume","manualQuota","manualPercent","manualWeeklyPercent","ignoreGithubUpdates","assistantStickers","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
  const original=Object.fromEntries(keys.map(key=>[key,data.settings[key]]));let pending=Promise.resolve();
  function save(partial,message="已保存"){pending=pending.then(async()=>{try{data=await api.save(partial);stop();render();$("saved").textContent=message;}catch{$("saved").textContent="保存失败，请重试";}});return pending;}
  $("screen-login").onclick=()=>api.command("screen-login");

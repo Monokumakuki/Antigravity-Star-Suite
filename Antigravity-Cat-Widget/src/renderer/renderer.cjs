@@ -15,7 +15,7 @@
  function bubbleVisibility(open){const bubble=$("bubble");if(lastBubbleOpen===open)return;lastBubbleOpen=open;clearTimeout(hideAnimation);bubble.inert=!open;bubble.setAttribute("aria-hidden",String(!open));if(open){bubble.hidden=false;void bubble.offsetWidth;requestAnimationFrame(()=>{if(lastBubbleOpen)bubble.dataset.open="true";});}else{bubble.dataset.open="false";hideAnimation=setTimeout(()=>{if(!lastBubbleOpen)bubble.hidden=true;},snapshot?.settings.reducedMotion?0:180);}}
  function stopReaction(){clearTimeout(eggTimer);if(mascot.dataset.expression){delete mascot.dataset.expression;talkState=null;}}
  const compact=v=>Number.isFinite(v)?new Intl.NumberFormat("zh-CN",{notation:"compact",maximumFractionDigits:1}).format(v):"—";
- const pages=["quota","talk","today","latest"],format=v=>typeof v==="number"?v.toLocaleString():"—";
+ const pages=["quota","talk","today","latest","cache"],format=v=>typeof v==="number"?v.toLocaleString():"—";
  function stopSound(){gesture++;if(currentSound){currentSound.pause();currentSound.currentTime=0;currentSound=null;}}
  async function play(kind){
   const token=++gesture;if(currentSound)currentSound.pause();if(!snapshot?.settings.sound||snapshot.settings.volume===0)return;
@@ -28,7 +28,7 @@
   if(!snapshot?.screenChat?.turn)return;
   screenTimer=setTimeout(()=>{
    const sb=$("screen-bubble");
-   const busy=snapshot?.screenChat?.status==="working"||!$("screen-reply-form").hidden||sb.matches(":hover")||(sb.contains(document.activeElement)&&document.activeElement.matches(":focus-visible"));
+   const busy=snapshot?.screenChat?.status==="working"||sb.matches(":hover")||(sb.contains(document.activeElement)&&document.activeElement.matches(":focus-visible"));
    if(busy){armScreenTimer(4500);return;}
    api.command("screen-dismiss");
   },delayMs);
@@ -38,22 +38,8 @@
   if(!text||snapshot?.screenChat?.status==="working")return;
   clearTimeout(screenTimer);
   const res=await api.screenReply(text);
-  if(res?.ok){
-   $("screen-reply-form").hidden=true;
-   $("screen-reply-toggle").setAttribute("aria-expanded","false");
-   $("screen-reply-input").value="";
-  }else armScreenTimer(12000);
+  if(!res?.ok)armScreenTimer(12000);
  }
- $("screen-close").onclick=()=>api.command("screen-dismiss");
- $("screen-reply-toggle").onclick=()=>{
-  const form=$("screen-reply-form"),opening=form.hidden;
-  form.hidden=!opening;
-  $("screen-reply-toggle").setAttribute("aria-expanded",String(opening));
-  if(opening)$("screen-reply-input").focus();
-  armScreenTimer();
- };
- $("screen-reply-form").onsubmit=e=>{e.preventDefault();void submitScreenReply($("screen-reply-input").value);};
- $("screen-reply-input").addEventListener("keydown",e=>{if(e.key==="Escape"){$("screen-reply-form").hidden=true;$("screen-reply-toggle").setAttribute("aria-expanded","false");armScreenTimer();}});
  $("screen-quick-replies").addEventListener("click",e=>{const b=e.target.closest("button[data-reply]");if(b)void submitScreenReply(b.dataset.reply);});
  for(const evt of ["pointerenter","focusin"])$("screen-bubble").addEventListener(evt,()=>armScreenTimer());
  for(const evt of ["pointerleave","focusout"])$("screen-bubble").addEventListener(evt,()=>requestAnimationFrame(()=>armScreenTimer()));
@@ -65,6 +51,7 @@
   api.command("screen-now");
  };
  function showScanFeedback(text){
+  if(screenCue)stopCue();
   const bubble=$("screen-bubble");
   bubble.dataset.feedback="true";bubble.hidden=false;$("screen-line").textContent=text;
   bubbleVisibility(false);$("bubble").hidden=true;
@@ -87,6 +74,7 @@
   if(turn&&state.status==="ready"){manualScan=false;clearTimeout(scanFeedbackTimer);scanFeedbackTimer=null;}
   delete $("screen-bubble").dataset.feedback;
   if(turn&&(pointer||(manualBubble&&snapshot.settings.bubbleOn))){
+   if(screenCue)stopCue();
    if(suppressedScreenTurn!==turn.id){
     suppressedScreenTurn=turn.id;
     api.command("screen-dismiss");
@@ -96,7 +84,7 @@
    return false;
   }
   $("screen-bubble").hidden=!turn;
-  if(!turn){clearTimeout(screenTimer);screenTurn=null;$("screen-reply-form").hidden=true;$("screen-reply-toggle").setAttribute("aria-expanded","false");$("screen-reply-input").value="";$("screen-reply-note").hidden=true;return false;}
+  if(!turn){clearTimeout(screenTimer);if(screenTurn&&screenCue)stopCue();screenTurn=null;$("screen-reply-note").hidden=true;return false;}
   const {settings,quotaWindows}=snapshot;
   for(const [id,value] of [["five",settings.manualQuota?settings.manualPercent:quotaWindows?.fiveHour],["week",settings.manualQuota?settings.manualWeeklyPercent:quotaWindows?.weekly]]){
    const meter=$("screen-quota-"+id),known=Number.isFinite(value);
@@ -113,14 +101,14 @@
   const note=$("screen-reply-note");
   const noteText=working?"正在想怎么接你这句话…":state?.error||"";
   note.hidden=!noteText;note.textContent=noteText;
-  $("screen-reply-toggle").disabled=working;$("screen-reply-input").disabled=working;$("screen-reply-send").disabled=working;
   $("screen-quick-replies").querySelectorAll("button").forEach(b=>b.disabled=working);
   if(turn.id!==screenTurn){
    screenTurn=turn.id;
    const replies=Array.isArray(turn.quickReplies)?turn.quickReplies.slice(0,2):[];
    $("screen-quick-replies").replaceChildren(...replies.map(label=>{const b=document.createElement("button");b.type="button";b.dataset.reply=label;b.textContent=label;return b;}));
-   $("screen-reply-form").hidden=true;$("screen-reply-toggle").setAttribute("aria-expanded","false");$("screen-reply-input").value="";
-   if(turn.cue&&["idle","offline","pressed","release"].includes(snapshot.state)&&!pointer)applyStickerCue(turn.cue,4200);
+   
+   if(screenCue)stopCue();
+   if(turn.cue&&["idle","offline","pressed","release"].includes(snapshot.state)&&!pointer)applyStickerCue(turn.cue,0);
    armScreenTimer();
   }
   return true;
@@ -132,17 +120,21 @@
   const update=snapshot.update;
   $("update-note").hidden=!update||s.ignoreGithubUpdates||dismissedVersion===update.version;
   if(update){$("update-version").textContent=update.message||"GitHub 新版本 v"+update.version;$("update-open").disabled=!!update.busy;$("update-open").textContent=update.busy?"正在更新…":"立即更新";}
-  const screenOpen=renderScreen();bubbleVisibility(!closed&&s.bubbleOn&&$("update-note").hidden&&!screenOpen);if(screenOpen)$("bubble").hidden=true;for(const id of ["quota","value","detail","history"])$(id).hidden=true;
-  $("value").removeAttribute("title");$("title").textContent="Gemini Models";$("meta").textContent="";$("page").textContent=(pages.indexOf(selected)+1)+" / 4";
+  const screenOpen=renderScreen();bubbleVisibility(!closed&&s.bubbleOn&&$("update-note").hidden&&!screenOpen);if(screenOpen)$("bubble").hidden=true;for(const id of ["quota","value","detail","history","cache-panel"])$(id).hidden=true;
+  $("value").removeAttribute("title");$("title").textContent="Gemini Models";$("meta").textContent="";$("page").textContent=(pages.indexOf(selected)+1)+" / "+pages.length;
   $("bubble").dataset.page=temporary?"notice":selected;
   $("value").classList.toggle("agy-phrase",!temporary&&selected==="talk");
   const quota=snapshot.quotaWindows;
   $("refresh-quota").disabled=s.manualQuota;
   $("refresh-quota").setAttribute("aria-busy",String(quota?.status==="querying"));
   if(temporary){$("title").textContent=temporary.title;$("value").hidden=false;$("value").textContent=temporary.body;$("detail").hidden=!temporary.detail;$("detail").textContent=temporary.detail||"";$("meta").textContent=temporary.meta||"";return;}
+  const tokens=l.latest?.tokens;
+  const context=tokens?.input!=null&&tokens?.cache!=null?tokens.input+tokens.cache:null;
+  const limit=/gemini|orchestrator/i.test(l.latest?.model||"")?1048576:null;
+  const load=context!==null&&limit?Math.min(100,100*context/limit):null;
   if(selected==="quota"){
    $("quota").hidden=false;
-   for(const [suffix,value] of [["",s.manualQuota?s.manualPercent:snapshot.quotaWindows?.fiveHour],["-week",s.manualQuota?s.manualWeeklyPercent:snapshot.quotaWindows?.weekly]]){
+   for(const [suffix,value] of [["",s.manualQuota?s.manualPercent:snapshot.quotaWindows?.fiveHour],["-week",s.manualQuota?s.manualWeeklyPercent:snapshot.quotaWindows?.weekly],["-context",load]]){
     const known=typeof value==="number";
     $("percent"+suffix).textContent=known?Math.round(value)+"%":"—";
     $("fill"+suffix).style.width=known?value+"%":"100%";$("track"+suffix).dataset.known=String(known);
@@ -156,6 +148,23 @@
    const time=known&&at?new Date(at).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"}):"";
    $("caption").textContent=s.manualQuota?"手动记录 · 剩余":time?status+" · "+(quota.fetchedAt?"宿主更新 ":"本机读取 ")+time:status;
    $("meta").textContent="";
+  }else if(selected==="cache"){
+   $("title").textContent="缓存与上下文";
+   $("cache-panel").hidden=false;
+   $("cache-ratio").textContent="缓存命中 "+(context>0?Math.round(tokens.cache/context*100)+"%":"—");
+   $("cache-context").textContent="上下文 "+compact(context)+(limit&&context!==null?" / "+compact(limit)+"（估）":"");
+   const parts=[["input","新输入"],["cache","缓存读取"],["output","输出"]];
+   const scale=context!==null&&limit?limit:null;
+   const track=$("cache-track");
+   track.setAttribute("aria-label","Token 分布 · "+(scale?"按估算容量":"容量未知"));
+   track.replaceChildren(...parts.map(([id,label])=>{
+    const segment=document.createElement("span");
+    segment.dataset.kind=id;
+    segment.style.width=(scale?Math.min(100,100*(tokens?.[id]??0)/scale):0)+"%";
+    segment.title=label+" "+compact(tokens?.[id]);
+    return segment;
+   }));
+   for(const [id] of parts)$("cache-"+id).textContent=compact(tokens?.[id]);
   }else if(selected==="today"){
    $("title").textContent="今日用量 · 本机";$("value").hidden=false;$("value").textContent=compact(l.todayTokens.total);$("value").title=format(l.todayTokens.total);$("detail").hidden=false;
    $("detail").textContent="输入 "+compact(l.todayTokens.prompt)+" · 缓存 "+compact(l.todayTokens.cache)+" · 输出 "+compact(l.todayTokens.output);
@@ -180,7 +189,7 @@
  bubble.addEventListener("focusin",armBubble);
  bubble.addEventListener("focusout",()=>requestAnimationFrame(armBubble));
  bubble.addEventListener("click",event=>{
-  if(closed||event.target.closest("button,nav"))return;
+  if(closed||event.target.closest("button,nav,#bubble-mini"))return;
   if(temporary){
    clearTimeout(timeout);temporary=null;selected="talk";chooseTalk();armBubble();render();
    api.save({bubblePage:selected});return;
@@ -188,6 +197,17 @@
   if(selected==="quota")select(1);
   else if(selected==="talk"){armBubble();chooseTalk();render();}
  });
+ const mini=$("bubble-mini");
+ mini.onclick=()=>{
+  clearTimeout(timeout);temporary=null;selected="cache";manualBubble=true;closed=false;
+  if(!snapshot.settings.reducedMotion){
+   mini.getAnimations().forEach(animation=>animation.cancel());
+   mini.animate([{rotate:"0deg"},{rotate:"-10deg"},{rotate:"9deg"},{rotate:"0deg"}],{duration:390});
+   for(const spread of [-.18,0,.18])effect("♥",spread,mini);
+  }
+  render();armBubble();api.save({bubblePage:"cache"});
+ };
+ mini.onkeydown=event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();mini.click();}};
  function spinRefresh(){
   if(snapshot.settings.reducedMotion||matchMedia("(prefers-reduced-motion: reduce)").matches)return;
   const icon=$("refresh-quota").firstElementChild;
@@ -202,7 +222,8 @@
  const motion=$("motion");
  let spring;
  function animatePress(pressed){motion.dataset.pressed=String(pressed);}
- function stopCue(){clearTimeout(cueTimer);delete mascot.dataset.cue;delete mascot.dataset.stickerReady;$("line-sticker").style.opacity="";}
+ let screenCue=false;
+ function stopCue(){clearTimeout(cueTimer);screenCue=false;delete mascot.dataset.cue;delete mascot.dataset.stickerReady;$("line-sticker").style.opacity="";}
  function applyStickerCue(cue,durationMs=2700){
   stopReaction();
   stopCue();
@@ -210,10 +231,18 @@
   if(cue.startsWith("sticker-")){
    const image=$("line-sticker");
    image.src="../../assets/ui/sticker-reactions/"+cue.slice(8)+".png";
-   image.decode().then(()=>{if(mascot.dataset.cue===cue){mascot.dataset.stickerReady="true";image.style.opacity="1";}}).catch(()=>{});
+   image.decode().then(()=>{
+    if(mascot.dataset.cue!==cue)return;
+    mascot.dataset.stickerReady="true";
+    image.style.opacity="1";
+    if(screenCue&&!snapshot.settings.reducedMotion&&!matchMedia("(prefers-reduced-motion: reduce)").matches){
+     image.animate([{translate:"0 0"},{translate:"0 -7px",offset:.42},{translate:"0 0"}],{duration:360,easing:"ease-out"});
+    }
+   }).catch(()=>{});
   }
   mascot.dataset.cue=cue;
-  cueTimer=setTimeout(stopCue,durationMs);
+  screenCue=durationMs===0;
+  if(durationMs>0)cueTimer=setTimeout(stopCue,durationMs);
  }
  function chooseTalk(){
   talkState=snapshot.persistentState||snapshot.state;
@@ -230,10 +259,10 @@
   talkLine=candidate;
  }
  let lastBurst=-Infinity;
- function effect(symbol,spread){
+ function effect(symbol,spread,anchor=$("motion")){
   const node=document.createElement("span");
   node.className=symbol==="♥"?"click-heart":"click-star";
-  const petRect=$("motion").getBoundingClientRect();
+  const petRect=anchor.getBoundingClientRect();
   const jitter=(Math.random()-.5)*petRect.width*.065;
   node.style.left=petRect.x+petRect.width*(.5+spread)+jitter+"px";
   node.style.top=petRect.y+petRect.height*(.25+Math.random()*.14)+"px";
@@ -271,7 +300,7 @@
  window.addEventListener("mousemove",e=>{const active=!!e.target.closest(".interactive");if(hit!==active){hit=active;api.hit(active);}});
  window.addEventListener("mouseleave",()=>{hit=false;api.hit(false);});
  api.subscribe(data=>{if(snapshot&&(!data.settings.sound||data.settings.soundSet!==snapshot.settings.soundSet||data.settings.volume!==snapshot.settings.volume))stopSound();snapshot=data;if(!personality)return;if(!data.settings.easterEggs)stopCue();if(!data.settings.easterEggs||!["idle","offline","pressed","release"].includes(data.state))stopReaction();render();});
- api.onStep(step=>{if(!closed&&!temporary&&snapshot?.settings.bubbleOn&&snapshot.settings.turnCostOn&&performance.now()-lastStepNotice>=120000){lastStepNotice=performance.now();message("模型步骤完成",format(step.tokens.total)+" tokens","输入 "+format(step.tokens.input)+" · 输出 "+format(step.tokens.output),snapshot.settings.turnCostDurationMs,"真实本机记录 · 非整轮计费");play("release");}});
+ api.onStep(step=>{if(!closed&&!temporary&&snapshot?.settings.bubbleOn&&snapshot.settings.turnCostOn&&performance.now()-lastStepNotice>=120000){lastStepNotice=performance.now();message("模型步骤完成",format(step.tokens.total)+" tokens","输入 "+format(step.tokens.input)+" · 输出 "+format(step.tokens.output),snapshot.settings.turnCostDurationMs,"真实本机记录 · 非整轮计费");if(!step.silent)play("release");}});
  function reaction(manual=false,clicked=false){if(!snapshot||!personality)return;const kind=personality.reaction({enabled:snapshot.settings.easterEggs,hidden:document.hidden||closed||!snapshot.settings.bubbleOn,busy:!!temporary||!!pointer||(!manual&&!!mascot.dataset.cue)||(clicked&&!!mascot.dataset.expression),state:clicked?snapshot.persistentState:snapshot.state},manual,clicked);if(!kind)return;if(manual)stopCue();mascot.dataset.expression=kind;nextLine();if(selected==="talk")render();clearTimeout(eggTimer);eggTimer=setTimeout(()=>{delete mascot.dataset.expression;talkState=null;render();},3200);}
  api.onReaction(()=>reaction(true));const ambient=setInterval(()=>reaction(),30000);
  snapshot=await api.get();personality=new window.StarPersonality(snapshot.dialogue);selected=snapshot.settings.bubblePage;render();

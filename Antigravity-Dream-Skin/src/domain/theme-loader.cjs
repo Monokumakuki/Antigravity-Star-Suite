@@ -14,13 +14,13 @@ class DreamSkinThemeLoader{
  payload(settings,media){
  const m=media?{file:media.file}:this.verifyIntegrity();
  const mime={".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg",".webp":"image/webp",".gif":"image/gif",".bmp":"image/bmp",".mp4":"video/mp4",".webm":"video/webm",".m4v":"video/mp4",".ogv":"video/ogg"}[path.extname(m.file).toLowerCase()];
- if(!mime)throw Error("不支持所选壁纸格式");
+ if(!mime&&media?.kind!=="html")throw Error("不支持所选壁纸格式");
  const stat=fs.statSync(m.file),mediaKey=media?.stamp||m.file+"|"+stat.mtimeMs+"|"+stat.size;
  if(this.cachedMedia?.key!==mediaKey){
-  const bytes=media?.staged?"":fs.readFileSync(m.file).toString("base64");
-  this.cachedMedia={key:mediaKey,image:mime.startsWith("image/")?"data:"+mime+";base64,"+bytes:null,video:mime.startsWith("video/")?bytes:null,mime};
+  const bytes=media?.staged?"":fs.readFileSync(m.file).toString(mime?"base64":"utf8");
+  this.cachedMedia={key:mediaKey,image:mime?.startsWith("image/")?"data:"+mime+";base64,"+bytes:null,video:mime?.startsWith("video/")?bytes:null,html:media?.kind==="html"?bytes:undefined,mime};
  }
- const {image,video}=this.cachedMedia;
- return{mediaKey,image,video,staged:media?.staged,mime,edgeInset:settings.edgeInset??0,wallpaperBlur:settings.wallpaperBlur??0,glassBlur:settings.glassBlur??18,cardOpacity:settings.cardOpacity??60,sidebarOpacity:settings.sidebarOpacity??76,sidebarTransparent:settings.sidebarTransparent===true,composerStyle:settings.composerStyle||"glass",version:2,outputMode:settings.outputMode||"transparent",positionX:Math.max(0,Math.min(100,settings.positionX??50)),positionY:Math.max(0,Math.min(100,settings.positionY??50)),zoom:Math.max(.6,Math.min(2.2,settings.zoom??1)),opacity:Math.max(0,Math.min(100,settings.opacity??55))/100,fit:["cover","contain","adaptive"].includes(settings.fit)?settings.fit:"adaptive",scrim:Math.max(0,Math.min(75,settings.scrim??12))/100};}
+ const {image,video,html}=this.cachedMedia;
+ return{mediaKey,image,video,html,staged:media?.staged,mime,edgeInset:settings.edgeInset??0,wallpaperBlur:settings.wallpaperBlur??0,glassBlur:settings.glassBlur??18,cardOpacity:settings.cardOpacity??60,sidebarOpacity:settings.sidebarOpacity??76,sidebarTransparent:settings.sidebarTransparent===true,composerStyle:settings.composerStyle||"glass",version:2,outputMode:settings.outputMode||"transparent",positionX:Math.max(0,Math.min(100,settings.positionX??50)),positionY:Math.max(0,Math.min(100,settings.positionY??50)),zoom:Math.max(.6,Math.min(2.2,settings.zoom??1)),opacity:Math.max(0,Math.min(100,settings.opacity??55))/100,fit:["cover","contain","adaptive"].includes(settings.fit)?settings.fit:"adaptive",scrim:Math.max(0,Math.min(75,settings.scrim??12))/100};}
 }
 module.exports={DreamSkinThemeLoader};

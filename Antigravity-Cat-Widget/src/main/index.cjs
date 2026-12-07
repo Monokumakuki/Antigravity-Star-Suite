@@ -5,7 +5,7 @@ const {HostQuotaAdapter}=require("../adapters/host-quota.cjs");
 const {ForegroundMonitor,hostPlacement,characterPlacement,snapToEdges,widgetWidth,widgetHeight}=require("../domain/host-visibility.cjs");
 const {discover,Cdp}=require("../../../shared/host.cjs");
 const {HostGuard}=require("../../../shared/host-guard.cjs");
-const {askAntigravity,locateCli,purgeScreenCaptures}=require("../domain/screen-model.cjs");
+const {askAntigravity,locateCli,purgeScreenCaptures,isScreenSession}=require("../domain/screen-model.cjs");
 const {ScreenChat}=require("../domain/screen-chat.cjs");
 const {checkRelease,downloadUpdate}=require("../domain/github-release.cjs");
 const version=require("../../../package.json").version;
@@ -22,7 +22,7 @@ else{
  let panelTab,hostHideTimer,screenshotCleanupTimer;
  let win,tray,panel,drag=null,source={online:false,source:"正在读取本机日志",files:0},saveTimer,displayScale=null,hostArea=null,hostLayout=null,dragTimer=null,facing="right",dockSide="",artShift=0,hostWasOnline=false,offlineTimer;
  const {initializeDreamSkin}=require("../../../Antigravity-Dream-Skin/src/main/index.cjs");
- const dream=initializeDreamSkin({panel:()=>panel,dataDir:process.argv.some(arg=>arg.startsWith("--data-dir="))?path.join(dataDir,"skin"):undefined});
+ const dream=initializeDreamSkin({panel:()=>panel,assistantStickers:()=>settings.get("assistantStickers"),dataDir:process.argv.some(arg=>arg.startsWith("--data-dir="))?path.join(dataDir,"skin"):undefined});
  const foreground=new ForegroundMonitor(),quotaAdapter=new HostQuotaAdapter();
  const dialogue=require("../../assets/dialogue/zh-CN.json");
  const running=new Set();
@@ -127,11 +127,12 @@ else{
   win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});
  }
  function apply(partial){
-  const allowed=["scale","alwaysOnTop","reducedMotion","sound","volume","soundSet","bubbleOn","turnCostOn","turnCostDurationMs","clickThrough","snap","bubblePage","manualQuota","manualPercent","manualWeeklyPercent","hostWindowOnly","easterEggs","ignoreGithubUpdates","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
+  const allowed=["scale","alwaysOnTop","reducedMotion","sound","volume","soundSet","bubbleOn","turnCostOn","turnCostDurationMs","clickThrough","snap","bubblePage","manualQuota","manualPercent","manualWeeklyPercent","hostWindowOnly","easterEggs","assistantStickers","ignoreGithubUpdates","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
   const oldScale=settings.get("scale"),oldHostOnly=settings.get("hostWindowOnly"),oldIgnoreUpdates=settings.get("ignoreGithubUpdates");
   if(!oldHostOnly&&partial?.hostWindowOnly===true&&win){const pos=win.getBounds();settings.update({x:pos.x,y:pos.y});}
   const changes=Object.fromEntries(Object.entries(partial||{}).filter(([key])=>allowed.includes(key)));
   settings.update(changes);
+  if("assistantStickers" in changes)void dream.refresh();
   screenChat.configure(settings.getAll());
   if(Object.keys(changes).every(key=>["bubblePage","bubbleOn","ignoreGithubUpdates"].includes(key))){
    if(oldIgnoreUpdates&&!settings.get("ignoreGithubUpdates"))void refreshRelease();
@@ -298,7 +299,7 @@ else{
    sm.setPersistentState(running.size?"thinking":"idle");syncQuotaState();
    if(running.size===0)screenChat.notifyActivity("step-settled");
   }
-  if(recorded){clearTimeout(saveTimer);saveTimer=setTimeout(()=>ledger.save(),1000);if(!step.historical&&!recorded.updated){sm.handleTurnSuccess();send("widget:step",recorded);}}
+  if(recorded){clearTimeout(saveTimer);saveTimer=setTimeout(()=>ledger.save(),1000);if(!step.historical&&!recorded.updated){sm.handleTurnSuccess();send("widget:step",{...recorded,silent:isScreenSession(step.sessionId)});}}
  });
  adapter.on("turnRunning",s=>{if(!s.historical){lastStepEvent="running";lastStepAt=Date.now();running.add(s.sessionId+":"+s.stepIndex);sm.setPersistentState("thinking");}});
  adapter.on("turnError",s=>{running.delete(s.sessionId+":"+s.stepIndex);if(!s.historical){consecutiveErrors++;lastStepEvent="error";lastStepAt=Date.now();sm.setPersistentState("error");if(consecutiveErrors>=2)screenChat.notifyActivity("error-streak");}});
@@ -318,6 +319,7 @@ else{
   }catch{}
  }
  app.whenReady().then(()=>{
+  if(!process.argv.some(arg=>arg.startsWith("--data-dir=")))void require("../domain/install-host-addons.cjs").installHostAddons().catch(error=>console.warn("Antigravity 扩展安装失败：",error.message));
   void purgeScreenCaptures();screenshotCleanupTimer=setInterval(purgeScreenCaptures,10*60*1000);
   void refreshRelease();updateTimer=setInterval(refreshRelease,6*60*60*1000);
   createWindow();screenChat.configure(settings.getAll());void screenChat.refreshMemoryStats();if(process.argv.includes("--wallpaper-settings"))openSettings("skin");tray=new Tray(nativeImage.createFromPath(path.join(__dirname,"../../assets/character-packs/gemini-star-v1/frames/idle.png")).resize({width:24,height:24}));
@@ -325,7 +327,7 @@ else{
   globalShortcut.register("CommandOrControl+Alt+G",recall);globalShortcut.register("CommandOrControl+Alt+Shift+G",()=>{apply({clickThrough:false});recall();});
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());
   // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
-  hostGuard=new HostGuard({onEvent:status=>{if(status.state!=="connected")recoveryLog("host-connection "+status.state+" "+status.message);}}).start();
+  if(process.platform==="win32")hostGuard=new HostGuard({onEvent:status=>{if(status.state!=="connected")recoveryLog("host-connection "+status.state+" "+status.message);}}).start();
   audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));adapter.start();quotaAdapter.start();
   recoveryTimer=setInterval(()=>{if(!win||win.isDestroyed()){show();return;}if(settings.get("hostWindowOnly"))foreground.start(win.getNativeWindowHandle());},2000);
   // Adaptive visual check interval based on uptime

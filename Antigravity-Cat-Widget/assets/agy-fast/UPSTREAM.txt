@@ -1,0 +1,2 @@
+Upstream: https://github.com/INK-Q/agy-fast
+Revision: 9c993ae827f0fe970d37f023ed8ab521ea3bea8a

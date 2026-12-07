@@ -5,7 +5,7 @@ const {pathToFileURL}=require("node:url");
 const {execFile}=require("node:child_process"),{promisify}=require("node:util");
 const run=promisify(execFile),root=path.resolve(__dirname,"../../..");
 const localIntegration=path.join(root,"tools/local-integration");
-function initializeDreamSkin({panel,dataDir=path.join(os.homedir(),".antigravity-dream-skin"),args=process.argv}={}){
+function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homedir(),".antigravity-dream-skin"),args=process.argv}={}){
  let win,quitting=false;
  const windowForSkin=()=>panel?panel():win;
  function sendState(){
@@ -21,6 +21,11 @@ function initializeDreamSkin({panel,dataDir=path.join(os.homedir(),".antigravity
   settings.update({wallpaperId:id});
  }
  async function launch(restart=false){
+  if(process.platform==="darwin"){
+   if(restart)throw Error("先保存工作并退出 Antigravity，再点击联动启动。");
+   await run("/usr/bin/open",["-a","Antigravity","--args","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0"]);
+   return;
+  }
   const launcher=path.join(localIntegration,"AntigravitySuite.exe");
   if(restart){
    const {probeHosts,relaunchHost}=require("../../../shared/host-guard.cjs");
@@ -35,7 +40,7 @@ function initializeDreamSkin({panel,dataDir=path.join(os.homedir(),".antigravity
  if(args.includes("--disable"))settings.update({enabled:false});
  // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
  const hostGuard=new HostGuard({onEvent:()=>{try{controller.tick();}catch{}}});
- const controller=new HostController(loader,sendState,{hint:()=>hostGuard.hint,resolveMedia:async state=>{
+ const controller=new HostController(loader,sendState,{assistantStickers,hint:()=>process.platform==="darwin"?"请退出 Antigravity 后，从这里点击联动启动":hostGuard.hint,resolveMedia:async state=>{
   if(state.wallpaperId==="we:auto"||state.wallpaperId.startsWith("we:")&&!library.workshop.length)await library.refresh();
   if(state.wallpaperId.startsWith("we:"))await library.prepare(state);
   const media=library.resolve(state);
@@ -47,7 +52,7 @@ function initializeDreamSkin({panel,dataDir=path.join(os.homedir(),".antigravity
   let wallpaperError=null;
   if(!media){try{loader.verifyIntegrity();}catch(error){wallpaperError=error.message;}}
   const toUrl=file=>file?pathToFileURL(file).href:null;
-  return{settings:state,defaults:DEFAULT_SETTINGS,status:controller.status,wallpaper:media?.label,wallpaperError,items:library.items(state),we:{installed:!!library.active.installDir,running:library.running,active:library.active.title},preview:media?{src:toUrl(media.kind==="image"?media.file:media.poster),video:media.kind==="video"?toUrl(media.file):null,id:media.id}:null};
+  return{settings:state,defaults:DEFAULT_SETTINGS,status:controller.status,wallpaper:media?.label,wallpaperError,items:library.items(state),we:{installed:!!library.active.installDir,running:library.running,active:library.active.title},preview:media?{src:toUrl(media.kind==="image"?media.file:media.poster),video:media.kind==="video"?toUrl(media.file):null,html:media.kind==="html"?toUrl(media.file):null,id:media.id}:null};
  };
  function show(){
   if(win&&!win.isDestroyed()){win.show();win.focus();return;}
@@ -81,7 +86,7 @@ function initializeDreamSkin({panel,dataDir=path.join(os.homedir(),".antigravity
     if(favorites.has(id))favorites.delete(id);else favorites.add(id);
     settings.update({favorites:[...favorites]});
    }else if(action==="import"){
-    const selected=await dialog.showOpenDialog(windowForSkin(),{properties:["openFile"],filters:[{name:"壁纸图片",extensions:["png","jpg","jpeg","webp","gif"]}]});
+    const selected=await dialog.showOpenDialog(windowForSkin(),{properties:["openFile"],filters:[{name:"壁纸素材",extensions:["png","jpg","jpeg","webp","gif","mp4","webm"]}]});
     if(!selected.canceled)select(library.import(selected.filePaths[0]));
    }else if(action==="remove"){
     const id=settings.get("wallpaperId");
@@ -116,12 +121,12 @@ function initializeDreamSkin({panel,dataDir=path.join(os.homedir(),".antigravity
  if(!panel)app.on("second-instance",(_event,args)=>{if(args.includes("--quit")){app.quit();return;}if(args.includes("--enable")||args.includes("--disable")){settings.update({enabled:args.includes("--enable")});controller.update(settings.getAll());}if(!args.includes("--background"))show();});
  app.whenReady().then(()=>{
   if(!panel&&!args.includes("--background"))show();
-  if(!panel)hostGuard.start();
+  if(!panel&&process.platform==="win32")hostGuard.start();
   controller.start(settings.getAll());
   void library.refresh(true).then(sendState);
  });
  app.on("before-quit",e=>{if(quitting)return;e.preventDefault();quitting=true;hostGuard.stop();controller.stop().finally(()=>app.quit());});
- return {setEnabled:async enabled=>{settings.update({enabled});await controller.update(settings.getAll());}};
+ return {refresh:()=>controller.tick(),setEnabled:async enabled=>{settings.update({enabled});await controller.update(settings.getAll());}};
 }
 module.exports={initializeDreamSkin};
 const entry=process.argv.slice(1).find(arg=>arg&&!arg.startsWith("-"));

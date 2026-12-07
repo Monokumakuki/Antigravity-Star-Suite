@@ -4,8 +4,17 @@ const {getActiveWallpaperEngineItem,listWorkshopWallpapers,resolveProjectMedia,r
 const run=promisify(execFile);
 const builtin="gemini-character-sheet-v1";
 const supportedImage=/\.(?:png|jpe?g|webp|gif)$/i;
-const localId=/^local:[a-f0-9-]+\.(?:png|jpe?g|webp|gif)$/i;
-const wallId=/^(?:gemini-character-sheet-v1|local:[a-f0-9-]+\.(?:png|jpe?g|webp|gif)|we:(?:auto|\d+))$/i;
+const supportedVideo=/\.(?:mp4|webm)$/i;
+const maxVideoBytes=180*1024*1024;
+const localId=/^local:[a-f0-9-]+\.(?:png|jpe?g|webp|gif|mp4|webm)$/i;
+const h5Walls=new Map([
+ ["argon-gemini","PROJECT ARGON // GEMINI"],
+ ["carbon-c06","PROJECT CARBON // C-06"],
+ ["gemini-neon","GEMINI NEON // 10"],
+ ["hydrogen-h01","GEMINI 4 // H-01 HYDROGEN"],
+ ["pisces-deepseek","双鱼座 · DeepSeek V4"]
+]);
+const wallId=/^(?:gemini-character-sheet-v1|h5:(?:argon-gemini|carbon-c06|gemini-neon|hydrogen-h01|pisces-deepseek)|local:[a-f0-9-]+\.(?:png|jpe?g|webp|gif|mp4|webm)|we:(?:auto|\d+))$/i;
 const maxBytes=36*1024*1024;
 
 class WallpaperLibrary {
@@ -22,6 +31,7 @@ class WallpaperLibrary {
   return this.refreshing;
  }
  async readEngine(){
+  if(process.platform!=="win32")return;
   try{
    this.active=await getActiveWallpaperEngineItem();
    if(!this.workshopCheckedAt||Date.now()-this.workshopCheckedAt>60000||this.workshopDir!==this.active.workshopDir){this.workshop=listWorkshopWallpapers(this.active.workshopDir).filter(item=>wallId.test(item.id));this.workshopDir=this.active.workshopDir;this.workshopCheckedAt=Date.now();}
@@ -34,24 +44,31 @@ class WallpaperLibrary {
  }
  local(id){
   if(id===builtin){try{const m=this.loader.verifyIntegrity();return {id,label:m.name,file:m.file,kind:"image",stamp:m.sha256};}catch{return null;}}
+  if(id.startsWith("h5:")&&h5Walls.has(id.slice(3))){
+   const slug=id.slice(3);
+   const file=path.join(this.loader.rootDir,"assets/wallpapers/h5-wallpapers",slug,"index.html");
+   if(fs.existsSync(file))return {id,label:h5Walls.get(slug)+" · 高锰酸猫",file,poster:path.join(path.dirname(file),"preview.webp"),kind:"html",stamp:id+"|"+fs.statSync(file).mtimeMs};
+  }
   if(!localId.test(id||""))return null;
   const file=path.join(this.directory,id.slice(6));
   try{
    const stat=fs.lstatSync(file);
-   if(!stat.isFile()||stat.size>maxBytes)return null;
+   const video=supportedVideo.test(file);
+   if(!stat.isFile()||stat.size>(video?maxVideoBytes:maxBytes))return null;
    let label;
    try{label=fs.readFileSync(file+".title","utf8");}catch{}
-   return{id,label:label||"本地壁纸",file,kind:"image",stamp:file+"|"+stat.mtimeMs+"|"+stat.size};
+   const preview=file+".preview.webp";
+   return{id,label:label||"本地壁纸",file,poster:video&&fs.existsSync(preview)?preview:null,kind:video?"video":"image",size:stat.size,stamp:file+"|"+stat.mtimeMs+"|"+stat.size};
   }catch{return null;}
  }
  localItems(){
   let names=[];
   try{names=fs.readdirSync(this.directory);}catch{}
-  return[builtin,...names.map(name=>"local:"+name)].map(id=>this.local(id)).filter(Boolean);
+  return[builtin,...[...h5Walls.keys()].map(name=>"h5:"+name),...names.map(name=>"local:"+name)].map(id=>this.local(id)).filter(Boolean);
  }
  items(settings){
   const thumb=file=>file?pathToFileURL(file).href:null;
-  const local=this.localItems().map(({id,label,file,kind})=>({id,label,kind,source:"local",thumb:thumb(file)}));
+  const local=this.localItems().map(({id,label,file,poster,kind})=>({id,label,kind,source:"local",thumb:thumb(kind==="image"?file:poster)}));
   const work=this.workshop.map(item=>({id:item.id,label:item.label,kind:item.kind,source:"we",thumb:thumb(item.previewPath)}));
   return [...local,{id:"we:auto",label:this.active.available?"自动跟随 · "+this.active.title:"自动跟随 Wallpaper Engine",kind:this.active.kind||"image",source:"we",thumb:thumb(this.active.previewPath)},...work].map(item=>({...item,favorite:settings.favorites.includes(item.id)}));
  }
@@ -86,7 +103,8 @@ class WallpaperLibrary {
  }
  import(file){
   const ext=path.extname(file).toLowerCase();
-  if(!supportedImage.test(ext)||fs.statSync(file).size>maxBytes)throw Error("请选择 36 MB 以内的 PNG、JPEG、WebP 或 GIF");
+  const video=supportedVideo.test(ext);
+  if(!(video||supportedImage.test(ext))||fs.statSync(file).size>(video?maxVideoBytes:maxBytes))throw Error("请选择 36 MB 以内的图片或 180 MB 以内的 MP4、WebM 视频");
   const id="local:"+randomUUID()+ext;
   fs.mkdirSync(this.directory,{recursive:true});
   const dest=path.join(this.directory,id.slice(6));
@@ -99,12 +117,14 @@ class WallpaperLibrary {
   const file=path.join(this.directory,id.slice(6));
   fs.rmSync(file,{force:true});
   fs.rmSync(file+".title",{force:true});
+  fs.rmSync(file+".preview.webp",{force:true});
   return true;
  }
  async desktop(settings){
+  if(process.platform!=="win32")throw Error("请使用 macOS 系统设置更换系统桌面壁纸");
   await this.prepare(settings);
   const item=this.resolve(settings);
-  const file=item?.kind==="video"?item.poster:item?.file;
+  const file=item?.kind==="image"?item.file:item?.poster;
   if(!file)throw Error("当前壁纸没有可用于桌面的静态图片");
   const script=`Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class GeminiWallpaper { [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool SystemParametersInfo(int action,int param,string path,int flags); }'; if(-not [GeminiWallpaper]::SystemParametersInfo(20,0,$env:GEMINI_DREAM_WALL_FILE,3)){exit 1}`;
   await run("powershell.exe",["-NoProfile","-NonInteractive","-Command",script],{windowsHide:true,timeout:10000,env:{...process.env,GEMINI_DREAM_WALL_FILE:file}});

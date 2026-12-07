@@ -46,3 +46,5 @@ body:has(>.suite-nav:not([hidden])){grid-template-areas:"navigation" "eyebrow" "
 .stage[data-output-style="glass"] .cards span,.stage[data-composer-style="glass"] .composer{background:linear-gradient(145deg,rgb(225 214 255 / calc(var(--preview-card-alpha)*.40)),rgb(232 221 255 / calc(var(--preview-card-alpha)*.19)));backdrop-filter:blur(var(--preview-glass-blur)) saturate(140%);box-shadow:inset 0 1px 0 #efe2ff55}
 
 .stage[data-output-style="glass"] .cards span,.stage[data-composer-style="glass"] .composer{background:transparent;border:1px solid #ffffff38;backdrop-filter:blur(var(--preview-glass-blur)) saturate(112%);box-shadow:inset 0 1px 0 #ffffff14,0 3px 12px #100d2019}
+
+#wallpaper-html{position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none}

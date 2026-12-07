@@ -1,11 +1,14 @@
 const fs = require("node:fs");
 const { discover, Cdp } = require("../../../shared/host.cjs");
 const { installTheme } = require("../host/theme.cjs");
+const { syncReplyStickers } = require("../host/reply-stickers.cjs");
+const path = require("node:path");
 class HostController {
   constructor(loader, onStatus, options = {}) {
     this.owner = require("node:crypto").randomUUID();
     this.loader = loader;
     this.resolveMedia = options.resolveMedia;
+    this.assistantStickers = options.assistantStickers;
     this.onStatus = onStatus;
     this.discover = options.discover || discover;
     this.createClient = options.createClient || (url => new Cdp(url));
@@ -76,6 +79,19 @@ class HostController {
         "({ready:document.readyState,themed:!!window.__agyDreamSkinV2?.status().applied,mediaKey:window.__agyDreamSkinV2?.status().mediaKey,owner:window.__agyDreamSkinV2?.owner})"
       );
       if (revision !== this.revision || this.stopping) return;
+      if(this.assistantStickers){
+        const enabled=this.assistantStickers()===true;
+        const installed=await client.evaluate("!!window.__starSuiteReplyStickers");
+        if(enabled!==installed){
+          if(enabled&&!this.stickerAssets){
+            const dir=path.join(__dirname,"../../assets/reply-stickers");
+            this.stickerAssets=fs.readdirSync(dir).filter(name=>/^\d{2}\.webp$/.test(name)).sort()
+              .map(name=>"data:image/webp;base64,"+fs.readFileSync(path.join(dir,name)).toString("base64"));
+            if(this.stickerAssets.length!==64)throw Error("内置表情包不完整");
+          }
+          await client.evaluate("("+syncReplyStickers.toString()+")("+JSON.stringify(enabled?this.stickerAssets:null)+")");
+        }
+      }
       if (!settings.enabled) {
         if (current.themed && current.owner === this.owner) {
           await client.evaluate("window.__agyDreamSkinV2?.destroy()");
@@ -97,7 +113,7 @@ class HostController {
       if (!current.themed || signature !== connection.signature || current.mediaKey!==connection.mediaKey) {
         const paint=async (item,existing=false)=>{
           const payload={...this.loader.payload(settings,item),owner:this.owner};
-          if(existing){delete payload.image;delete payload.video;}
+          if(existing){delete payload.image;delete payload.video;delete payload.html;}
           return client.evaluate("("+installTheme.toString()+")("+JSON.stringify(payload)+")");
         };
         let result,shown=media;
@@ -153,11 +169,20 @@ class HostController {
     const owner=JSON.stringify(this.owner);
     await client.evaluate("window.__agyDreamStagedVideo={owner:"+owner+",parts:[]};true");
     try{
+      let batch=[],index=0;
       for await(const chunk of fs.createReadStream(media.file,{highWaterMark:3*1024*1024})){
         if(this.stopping||revision!==this.revision)throw Error("取消壁纸加载");
         const bytes=JSON.stringify(chunk.toString("base64"));
-        await client.evaluate("window.__agyDreamStagedVideo.parts.push(Uint8Array.fromBase64("+bytes+"));true");
+        batch.push(client.evaluate("window.__agyDreamStagedVideo.parts["+index+"]=Uint8Array.fromBase64("+bytes+");true").catch(error=>error));
+        index++;
+        if(batch.length===3){
+          const failure=(await Promise.all(batch)).find(result=>result instanceof Error);
+          if(failure)throw failure;
+          batch=[];
+        }
       }
+      const failure=(await Promise.all(batch)).find(result=>result instanceof Error);
+      if(failure)throw failure;
       if(this.stopping||revision!==this.revision)throw Error("取消壁纸加载");
       return await paint({...media,staged:true});
     }finally{
@@ -165,10 +190,15 @@ class HostController {
     }
   }
   start(settings) {
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
     this.stopping = false;
-    this.update(settings);
-    this.timer = setInterval(() => this.tick(), 2500);
+    const started=Date.now();
+    const schedule=()=>{
+      if(this.stopping)return;
+      const starting=this.settings.enabled&&!this.status.applied&&Date.now()-started<20000;
+      this.timer=setTimeout(()=>this.tick().finally(schedule),starting?300:2500);
+    };
+    this.update(settings).finally(schedule);
   }
   update(settings) {
     this.settings = { ...settings };
@@ -177,11 +207,11 @@ class HostController {
   }
   async stop() {
     this.stopping = true;
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
     try { await this.inflight; } catch {}
     await Promise.allSettled([...this.connections.values()].map(async ({client})=>{
       try {
-        if (!client.closed) await client.evaluate("window.__agyDreamSkinV2?.owner===" + JSON.stringify(this.owner) + " ? window.__agyDreamSkinV2.destroy() : null");
+        if (!client.closed) await client.evaluate((this.assistantStickers?"window.__starSuiteReplyStickers?.();":"")+"window.__agyDreamSkinV2?.owner===" + JSON.stringify(this.owner) + " ? window.__agyDreamSkinV2.destroy() : null");
       } finally {client.close();}
     }));
     this.connections.clear();

@@ -1,10 +1,14 @@
 const {spawn}=require("node:child_process"),readline=require("node:readline");
 const fs=require("node:fs/promises"),path=require("node:path"),os=require("node:os");
 const model="gemini-4-hydrogen";
+const screenSessions=new Set();
+function isScreenSession(id){return screenSessions.has(id);}
 function locateCli(){
  const dirs=(process.env.PATH||"").split(path.delimiter);
  if(process.env.LOCALAPPDATA)dirs.unshift(path.join(process.env.LOCALAPPDATA,"agy","bin"));
- return dirs.filter(Boolean).map(dir=>path.join(dir.replace(/^"|"$/g,""),"agy.exe")).find(file=>require("node:fs").existsSync(file));
+ if(process.platform==="darwin")dirs.unshift(path.join(os.homedir(),".local/bin"),"/opt/homebrew/bin","/usr/local/bin","/Applications/Antigravity.app/Contents/Resources/app/bin");
+ const name=process.platform==="win32"?"agy.exe":"agy";
+ return dirs.filter(Boolean).map(dir=>path.join(dir.replace(/^"|"$/g,""),name)).find(file=>require("node:fs").existsSync(file));
 }
 const screenshotRetentionMs=10*60*60*1000;
 const sessionIdPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -33,7 +37,10 @@ async function askAntigravity({text,image,signal,cli=locateCli()}){
  if(!cli)throw Error("未找到官方 Antigravity CLI");
  signal?.throwIfAborted();
  const cwd=await fs.mkdtemp(path.join(os.tmpdir(),"star-screen-chat-"));
- const child=spawn(cli,["acp"],{cwd,windowsHide:true,stdio:["pipe","pipe","ignore"]});
+ await fs.mkdir(path.join(cwd,".gemini"));
+ await fs.writeFile(path.join(cwd,".gemini","settings.json"),JSON.stringify({hooksConfig:{enabled:false,notifications:false}}));
+ // Read-screen sessions have their own prompt and must not fire desktop notification hooks.
+ const child=spawn(cli,["acp","--include-default-customizations=false"],{cwd,windowsHide:true,stdio:["pipe","pipe","ignore"]});
  const reader=readline.createInterface({input:child.stdout});
  const pending=new Map();
  let serial=0,textChunks=[];
@@ -67,6 +74,8 @@ async function askAntigravity({text,image,signal,cli=locateCli()}){
   const protocol=await call("initialize",{protocolVersion:1,clientCapabilities:{},clientInfo:{name:"Antigravity Star Suite",version:require("../../../package.json").version}});
   if(image&&!protocol.agentCapabilities?.promptCapabilities?.image)throw Error("当前 CLI 不接受图片");
   const session=await call("session/new",{cwd,mcpServers:[]});
+  screenSessions.add(session.sessionId);
+  if(screenSessions.size>256)screenSessions.delete(screenSessions.values().next().value);
   const modelOption=session.configOptions?.find(option=>option.id==="model");
   if(modelOption){
    if(modelOption.currentValue!==model){
@@ -104,4 +113,4 @@ async function askAntigravity({text,image,signal,cli=locateCli()}){
   await fs.rm(cwd,{recursive:true,force:true,maxRetries:2,retryDelay:100}).catch(()=>{});
  }
 }
-module.exports={askAntigravity,locateCli,model,purgeScreenCaptures};
+module.exports={askAntigravity,locateCli,model,purgeScreenCaptures,isScreenSession};

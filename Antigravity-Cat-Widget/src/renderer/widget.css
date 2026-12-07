@@ -216,9 +216,9 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 #screen-line{margin:0;padding:0 4px;max-width:100%;font-size:17px;line-height:1.34;font-weight:700;text-wrap:balance;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;z-index:2;text-shadow:0 1px #ffffff80}
 .screen-actions{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px;width:100%;z-index:2}
 .screen-quick-replies,.screen-action-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:center}
-.agy-art .screen-bubble .screen-actions button,.agy-art .screen-bubble .screen-reply-form button{border:1px solid #8fa0c7b0;border-radius:999px;background:#ffffffb8;color:#39436e;font:inherit;font-size:9.5px;line-height:1.35;padding:2px 7px;cursor:pointer;box-shadow:0 1px 2px #58658f1a;transition:background-color 140ms,border-color 140ms}
-.agy-art .screen-bubble .screen-actions button:hover:not(:disabled),.agy-art .screen-bubble .screen-reply-form button:hover:not(:disabled){background:#fff;border-color:#6879b3}
-.agy-art .screen-bubble .screen-actions button:disabled,.agy-art .screen-bubble .screen-reply-form button:disabled{opacity:.55;cursor:default}
+.agy-art .screen-bubble .screen-actions button{border:1px solid #8fa0c7b0;border-radius:999px;background:#ffffffb8;color:#39436e;font:inherit;font-size:9.5px;line-height:1.35;padding:2px 7px;cursor:pointer;box-shadow:0 1px 2px #58658f1a;transition:background-color 140ms,border-color 140ms}
+.agy-art .screen-bubble .screen-actions button:hover:not(:disabled){background:#fff;border-color:#6879b3}
+.agy-art .screen-bubble .screen-actions button:disabled{opacity:.55;cursor:default}
 .agy-art .screen-bubble #screen-reply-toggle{background:#edf4ffcf}
 .agy-art .screen-bubble #screen-close{padding:2px 6px;font-weight:700}
 .screen-reply-form{display:flex;align-items:center;gap:5px;width:100%;z-index:2}
@@ -259,3 +259,28 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 .agy-art #screen-bubble[data-feedback="true"] #screen-line{font-size:17px!important}
 
 .agy-art .widget-tools #screen-now-widget[data-scanning="true"]{background:#ab86e8;border-color:#8d64c7;color:#fff}
+.agy-art #bubble-mini{pointer-events:auto;cursor:pointer;z-index:3}
+.agy-art #bubble-mini:focus-visible{outline:2px solid #6851c6;outline-offset:2px;border-radius:14px}
+.agy-art .agy-bubble #quota .quota-label{margin-top:3px;font-size:12px}
+.agy-art .agy-bubble #quota .agy-quota__track{margin:3px 0 4px;height:7px}
+.agy-art #track-context[data-known="true"] .agy-quota__fill{background:linear-gradient(90deg,#5366e6,#9b66ed);box-shadow:0 0 8px #7867e6}
+.agy-art #cache-panel{grid-area:2/1/5/2;text-align:center;color:#5f4596;font-size:10px;line-height:1.55}
+.agy-art #cache-panel strong{display:block;color:#5640ac;font-size:18px;margin-bottom:4px}
+.agy-art #cache-panel{padding:7px 3px;border:1px solid #b1a2e8;border-radius:14px;background:linear-gradient(145deg,#e8eeff,#f0e8ff)}
+#cache-track{display:flex;height:7px;overflow:hidden;border-radius:10px;background:#d9d6ee;margin:4px 2px}
+#cache-track span{flex-shrink:0;background:var(--cache-color)}
+#cache-panel [data-kind="input"]{--cache-color:#a273db}
+#cache-panel [data-kind="cache"]{--cache-color:#4878df}
+#cache-panel [data-kind="output"]{--cache-color:#218b89}
+#cache-breakdown{display:flex;justify-content:space-evenly;gap:3px;font-size:8px}
+#cache-breakdown span{border-left:2px solid var(--cache-color);padding-left:3px}
+#cache-breakdown b{display:block;font-size:10px}
+
+.agy-art .bubble-anchor .screen-bubble{height:190px;min-height:190px;max-height:190px;grid-template-rows:minmax(0,1fr) 25px 13px 16px;padding:30px 50px 19px;row-gap:4px}
+#screen-line{grid-row:1}
+.screen-actions{grid-row:2}
+.screen-quick-replies{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%}
+.screen-quick-replies button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.screen-reply-note{grid-row:3}
+.screen-quota{grid-row:4}
+.agy-art .bubble-anchor #screen-bubble[data-feedback="true"]{grid-template-rows:1fr}

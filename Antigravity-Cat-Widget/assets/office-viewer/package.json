@@ -1,0 +1,35 @@
+{
+  "name": "antigravity-office-viewer",
+  "version": "1.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Cross-platform offline Office & PDF document viewer (Word, Excel, PowerPoint, CSV, PDF) MCP App plugin for Antigravity.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "keywords": [
+    "antigravity",
+    "mcp-app",
+    "office-viewer",
+    "docx",
+    "xlsx",
+    "pptx",
+    "csv"
+  ],
+  "scripts": {
+    "build": "node scripts/build-ui.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "npm run build && npm test",
+    "install:local": "node scripts/install-local.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "docx-preview": "^0.3.3",
+    "jszip": "^3.10.1",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

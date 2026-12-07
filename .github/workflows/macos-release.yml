@@ -1,0 +1,25 @@
+name: Build macOS release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag or draft
+        required: true
+permissions:
+  contents: write
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build both macOS architectures
+        shell: bash
+        run: bash tools/build-mac.sh
+      - name: Upload macOS packages to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: gh release upload "$RELEASE_TAG" dist/mac/*.zip dist/mac/SHA256SUMS-macOS.txt

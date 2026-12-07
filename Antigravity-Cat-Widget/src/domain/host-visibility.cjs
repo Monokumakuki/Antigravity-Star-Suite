@@ -25,6 +25,7 @@ function hostPlacement(state,scale,offsetX=18,offsetY=18,dock=""){
 class ForegroundMonitor extends EventEmitter{
  constructor(){super();this.state={kind:"unknown",bounds:null};this.lastReport=0;}
  start(handle){
+  if(process.platform!=="win32")return;
   if(this.child&&Date.now()-this.lastReport>5000)this.stop();
   if(this.child)return;
   this.lastReport=Date.now();

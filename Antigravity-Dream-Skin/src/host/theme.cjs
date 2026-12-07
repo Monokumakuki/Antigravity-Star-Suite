@@ -6,6 +6,16 @@ async function installTheme(config){
  const root=pickRoot();
  if(!root)return{applied:false,reason:"unsupported-root",build:(String(navigator.userAgent||"").match(/Antigravity\/[\d.]+/)||[null])[0]};
  async function prepare(theme){
+  if(typeof theme.html==="string"){
+   const element=document.createElement("iframe");
+   element.setAttribute("sandbox","allow-scripts");
+   element.setAttribute("tabindex","-1");
+   element.style.cssText="position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none";
+   const policy='<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; script-src &apos;unsafe-inline&apos;; style-src &apos;unsafe-inline&apos;; img-src data: blob:; media-src data: blob:; connect-src data:">';
+   const relay='<script>addEventListener("message",e=>{if(e.source===parent&&e.data?.type==="star-wallpaper-move")dispatchEvent(new MouseEvent("mousemove",{clientX:e.data.x,clientY:e.data.y}));});<\/script>';
+   element.srcdoc=theme.html.replace(/<head(?:\s[^>]*)?>/i,head=>head+policy+relay);
+   return {element,html:true};
+  }
   if(!theme.video&&!theme.staged){const element=new Image();element.src=theme.image;await element.decode();return {element};}
   const element=document.createElement("video");
   Object.assign(element,{muted:true,loop:true,autoplay:true,preload:"auto",playsInline:true});
@@ -30,6 +40,11 @@ async function installTheme(config){
  const layer=document.createElement("div");layer.id="agy-dream-wallpaper-v2";layer.setAttribute("aria-hidden","true");
  Object.assign(layer.style,{position:"fixed",inset:"0",overflow:"hidden",zIndex:"0",pointerEvents:"none",backgroundRepeat:"no-repeat",backgroundPosition:"center",backgroundColor:"#f8f6ff"});
  const style=document.createElement("style");style.id="agy-dream-style-v2";style.textContent=`
+ html.agy-dream-active-v2 img:is([alt^="agy-meme · "],[src*="/agy-meme/assets/sticker/" i],[src*="/agy-meme-data/images/" i],[src*="/plugin_data/agy-meme/images/" i]) {
+  width:auto!important;height:auto!important;max-width:min(70px,100%)!important;max-height:70px!important;object-fit:contain!important;image-rendering:auto!important;
+ }
+ html.agy-dream-active-v2 [class~="group/media"]:has(> .border img[alt^="agy-meme · "]) {width:fit-content!important;max-width:70px!important;}
+ html.agy-dream-active-v2 [class~="group/media"]:has(> .border img[alt^="agy-meme · "]) > .italic {display:none!important;}
  @media (prefers-reduced-motion: no-preference) {
   #agy-dream-wallpaper-v2 {transition:opacity 180ms ease-out;}
   @starting-style {#agy-dream-wallpaper-v2 {opacity:0!important;}}
@@ -151,7 +166,7 @@ async function installTheme(config){
   root.setAttribute("data-agy-output-mode",config.outputMode||"transparent");
   layer.style.filter=config.wallpaperBlur?"blur("+config.wallpaperBlur+"px)":"";
   style.style.setProperty("--agy-dream-card-alpha",(config.cardOpacity??60)/100);
-  layer.dataset.media=media.url?"video":"image";
+  layer.dataset.media=media.html?"html":media.url?"video":"image";
   for(const [key,value] of Object.entries({"--agy-dream-blur":(config.glassBlur??18)+"px","--agy-dream-alpha":(config.cardOpacity??60)/100,"--agy-dream-sidebar":config.sidebarTransparent?"0":(config.sidebarOpacity??76)/100})){
    layer.style.setProperty(key,value);
   }
@@ -160,6 +175,13 @@ async function installTheme(config){
   if(media.url){
    if(!media.element.isConnected)layer.append(media.element);
    syncPlayback();
+  }
+  if(media.html){
+   if(!media.element.isConnected){
+    media.element.addEventListener("load",syncPlayback,{once:true});
+    layer.append(media.element);
+   }
+   media.element.style.opacity=String(1-config.scrim);
   }
 layer.style.opacity=String(config.opacity??.55);layer.style.backgroundColor="transparent";layer.style.backgroundImage='linear-gradient(rgba(20,15,35,'+config.scrim+'),rgba(20,15,35,'+config.scrim+'))'+(config.image?',url("'+config.image+'")':'');layer.style.backgroundSize=config.fit==="adaptive"?"100% 100%,cover":"100% 100%,"+config.fit;layer.style.backgroundColor=config.fit==="adaptive"?(dark?"#242033":"#ede4f7"):"transparent";scan();}
  function appearance(){
@@ -189,14 +211,28 @@ layer.style.opacity=String(config.opacity??.55);layer.style.backgroundColor="tra
   config={...next,image:next.image===undefined&&next.mediaKey===config.mediaKey?config.image:next.image};paint();
  }
  function syncPlayback(){
+  if(media.html){
+   media.element.contentWindow?.postMessage({type:"star-wallpaper-visible",visible:!document.hidden},"*");
+   return;
+  }
   if(!media.url)return;
   if(document.hidden||matchMedia("(prefers-reduced-motion: reduce)").matches)media.element.pause();
   else if(media.element.paused)media.element.play().catch(()=>{});
  }
  document.addEventListener("visibilitychange",syncPlayback);
- function releaseMedia(){if(media.url){media.element.pause();media.element.remove();URL.revokeObjectURL(media.url);}}
+ let lastPointer=-Infinity;
+ function relayPointer(event){
+  if(!media.html)return;
+  const now=performance.now();
+  if(now-lastPointer<32)return;
+  lastPointer=now;
+  const rect=layer.getBoundingClientRect();
+  media.element.contentWindow?.postMessage({type:"star-wallpaper-move",x:event.clientX-rect.left,y:event.clientY-rect.top},"*");
+ }
+ document.addEventListener("mousemove",relayPointer,{passive:true});
+ function releaseMedia(){if(media.html)media.element.remove();if(media.url){media.element.pause();media.element.remove();URL.revokeObjectURL(media.url);}}
  function destroy(){
-  active=false;clearTimeout(timer);observer?.disconnect();resize?.disconnect();document.removeEventListener("visibilitychange",syncPlayback);releaseMedia();layer.remove();style.remove();options.remove();document.documentElement.classList.remove("agy-dream-active-v2");
+  active=false;clearTimeout(timer);observer?.disconnect();resize?.disconnect();document.removeEventListener("visibilitychange",syncPlayback);document.removeEventListener("mousemove",relayPointer);releaseMedia();layer.remove();style.remove();options.remove();document.documentElement.classList.remove("agy-dream-active-v2");
   for(const entry of saved.reverse())restore(entry);
   saved.length=0;
   delete window[key];return{removed:true};

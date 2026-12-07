@@ -1,0 +1,2 @@
+Upstream: https://github.com/wflawyer/antigravity-office-viewer
+Revision: 0be929aab433c84a00b06c0adf2e943342c2fd72

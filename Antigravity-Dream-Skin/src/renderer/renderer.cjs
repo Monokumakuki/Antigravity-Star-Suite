@@ -40,7 +40,11 @@
  document.addEventListener("visibilitychange",syncPreviewPlayback);
  function renderAsset(){
   const error=data.wallpaperError,img=$("wallpaper"),video=$("wallpaper-video");
-  img.hidden=!!error||!data.preview?.src||!!data.preview.video;
+  const frame=$("wallpaper-html"),html=data.preview?.html;
+  frame.hidden=!html;
+  if(html&&frame.getAttribute("src")!==html)frame.src=html;
+  if(!html&&frame.hasAttribute("src"))frame.removeAttribute("src");
+  img.hidden=!!error||!data.preview?.src||!!data.preview.video||!!html;
   if(data.preview?.src&&img.getAttribute("src")!==data.preview.src)img.src=data.preview.src;
   if(data.preview?.video){
    video.hidden=false;
