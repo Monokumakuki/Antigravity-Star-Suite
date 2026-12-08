@@ -17,18 +17,26 @@ if(!app.requestSingleInstanceLock())app.quit();
 else if(process.argv.includes("--quit"))app.quit();
 else{
  let update=null,updateTimer,releaseCheck,manualReleaseCheck=false,manualUpdatePrompt=0;
- let desktopTopmostWorker;
+ let desktopTopmostWorker,desktopTopmostWindow;
+ const mousePassthrough=new WeakMap();
+ function setWidgetPassthrough(window,ignored){
+  if(mousePassthrough.get(window)===ignored)return;
+  window.setIgnoreMouseEvents(ignored,{forward:true});
+  mousePassthrough.set(window,ignored);
+ }
  function syncDesktopTopmost(){
   const wanted=!quitting&&process.platform==="win32"&&!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop")&&win&&!win.isDestroyed();
-  if(!wanted&&desktopTopmostWorker){
+  if(desktopTopmostWorker&&(!wanted||desktopTopmostWindow!==win)){
    desktopTopmostWorker.kill();
    desktopTopmostWorker=null;
+   desktopTopmostWindow=null;
   }
   if(!wanted||desktopTopmostWorker)return;
   const handle=win.getNativeWindowHandle().readBigUInt64LE().toString();
   const child=require("node:child_process").spawn(path.join(__dirname,"../native/ForegroundHost.exe"),[String(process.pid),handle,"--desktop-topmost"],{windowsHide:true,stdio:["pipe","ignore","ignore"]});
   desktopTopmostWorker=child;
-  const ended=()=>{if(desktopTopmostWorker===child)desktopTopmostWorker=null;};
+  desktopTopmostWindow=win;
+  const ended=()=>{if(desktopTopmostWorker===child){desktopTopmostWorker=null;desktopTopmostWindow=null;}};
   child.once("error",ended);child.once("exit",ended);
  }
  let quitting=false,recoveryTimer,visualTimer,visualChecking=false,blankFrames=0,visualCheckInterval=15000,lastVisualCheck=0,uptimeCheckTimer,hostGuard;
@@ -159,7 +167,9 @@ else{
   // helper controls z-order without hiding or moving the surface off-screen.
   if(!settings.get("hostWindowOnly")&&!win.isVisible())win.showInactive();
   syncVisibility();
-  win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});
+  syncDesktopTopmost();
+  mousePassthrough.delete(win);
+  setWidgetPassthrough(win,settings.get("clickThrough"));
  }
  function apply(partial){
   const allowed=["scale","alwaysOnTop","reducedMotion","breathing","cornerPeek","sound","volume","soundSet","bubbleOn","turnCostOn","turnCostDurationMs","clickThrough","snap","bubblePage","manualQuota","manualPercent","manualWeeklyPercent","hostWindowOnly","easterEggs","assistantStickers","ignoreGithubUpdates","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
@@ -176,7 +186,7 @@ else{
   syncQuotaState();
   syncDesktopTopmost();
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());else foreground.stop();
-  if(win){if(process.platform==="win32"&&oldHostOnly!==settings.get("hostWindowOnly"))win.setFocusable(settings.get("hostWindowOnly"));if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly))applyDesktopPlacement(settings.get("scale")!==oldScale&&!oldHostOnly);win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});syncVisibility();if(partial?.cornerPeek===true&&!cornerDock)dock(facing==="left"?"left":"right");}
+  if(win){if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly))applyDesktopPlacement(settings.get("scale")!==oldScale&&!oldHostOnly);win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));setWidgetPassthrough(win,settings.get("clickThrough"));syncVisibility();if(partial?.cornerPeek===true&&!cornerDock)dock(facing==="left"?"left":"right");}
   audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));publish();updateMenu();return snapshot();
  }
  function openSettings(tab="widget"){
@@ -217,17 +227,20 @@ else{
  }
  function createWindow(){
   const placement=applyDesktopPlacement(false);
-  win=new BrowserWindow({...placement.bounds,frame:false,transparent:true,hasShadow:false,resizable:false,skipTaskbar:true,focusable:process.platform!=="win32"||settings.get("hostWindowOnly"),alwaysOnTop:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),show:false,
+  win=new BrowserWindow({...placement.bounds,frame:false,transparent:true,hasShadow:false,resizable:false,skipTaskbar:true,focusable:true,alwaysOnTop:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),show:false,
    webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
-  win.loadFile(path.join(__dirname,"../renderer/index.html"));win.once("ready-to-show",show);win.on("closed",()=>{foreground.stop();win=null;if(!quitting)setTimeout(show,250);});
+  win.loadFile(path.join(__dirname,"../renderer/index.html"));win.once("ready-to-show",show);win.on("closed",()=>{foreground.stop();win=null;syncDesktopTopmost();if(!quitting)setTimeout(show,250);});
   const pointerWindow=win;
   // Windows can stop forwarding mouse moves after a transparent window loses focus.
+  let cursorWasInside=false;
   const hitTimer=setInterval(()=>{
    if(pointerWindow.isDestroyed()||!pointerWindow.isVisible()||pointerWindow.webContents.isLoading()||drag||settings.get("clickThrough"))return;
    const point=screen.getCursorScreenPoint(),area=pointerWindow.getContentBounds();
    const x=point.x-area.x,y=point.y-area.y;
-   if(x>=0&&y>=0&&x<area.width&&y<area.height)pointerWindow.webContents.send("widget:cursor-hit",{x,y});
-  },50);
+   const inside=x>=0&&y>=0&&x<area.width&&y<area.height;
+   if(inside||cursorWasInside)pointerWindow.webContents.send("widget:cursor-hit",{x,y});
+   cursorWasInside=inside;
+  },16);
   pointerWindow.once("closed",()=>clearInterval(hitTimer));
   win.webContents.setWindowOpenHandler(()=>({action:"deny"}));win.webContents.on("will-navigate",e=>e.preventDefault());
   win.webContents.on("render-process-gone",()=>{if(!quitting&&win&&!win.isDestroyed())win.destroy();});
@@ -323,7 +336,7 @@ else{
  ipcMain.handle("widget:pointer",(e,payload)=>{
   const action=typeof payload==="string"?payload:payload?.action,raw=payload?.point,point=raw&&Number.isFinite(raw.x)&&Number.isFinite(raw.y)&&Math.abs(raw.x)<100000&&Math.abs(raw.y)<100000?{x:raw.x,y:raw.y}:null;
   if(!trusted(e)||!win)return{moved:false};
-  if(action==="down"){clearInterval(dragTimer);win.setIgnoreMouseEvents(false);const start=point||screen.getCursorScreenPoint();drag={point:start,last:start,bounds:{...win.getBounds(),...bounds(displayScale||settings.get("scale"))},visualX:win.getBounds().x+(bounds(displayScale||settings.get("scale")).width-(displayScale||settings.get("scale")))/2+artShift,moved:false};sm.handlePointerDown();}
+  if(action==="down"){clearInterval(dragTimer);setWidgetPassthrough(win,false);const start=point||screen.getCursorScreenPoint();drag={point:start,last:start,bounds:{...win.getBounds(),...bounds(displayScale||settings.get("scale"))},visualX:win.getBounds().x+(bounds(displayScale||settings.get("scale")).width-(displayScale||settings.get("scale")))/2+artShift,moved:false};sm.handlePointerDown();}
   else if(action==="move"&&point)dragMove(point);
   else if(action==="up"||action==="cancel"){
    clearInterval(dragTimer);dragTimer=null;if(!drag)return{moved:false};dragMove();const moved=drag.moved;drag=null;
@@ -339,7 +352,9 @@ else{
   }else if(action==="pet")sm.handlePetting();
   return{moved:!!drag?.moved};
  });
- ipcMain.on("widget:hit",(e,interactive)=>{if(trusted(e)&&win&&!drag)win.setIgnoreMouseEvents(settings.get("clickThrough")||interactive!==true,{forward:true});});
+ ipcMain.on("widget:hit",(e,interactive)=>{
+  if(win&&e.sender===win.webContents&&!drag)setWidgetPassthrough(win,settings.get("clickThrough")||interactive!==true);
+ });
  ipcMain.handle("widget:audio",(e,type)=>trusted(e)&&["press","release"].includes(type)?audio.getAudioFile(type):null);
  quotaAdapter.on("refreshing",publish);
  quotaAdapter.on("change",()=>{

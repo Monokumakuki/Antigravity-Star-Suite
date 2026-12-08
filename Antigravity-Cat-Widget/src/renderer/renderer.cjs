@@ -16,29 +16,28 @@
  }
  function spawnQuotaParticles(container,dir,from,nextValue,compact=false){
   if(!container||container.getClientRects().length===0)return;
-  while(container.childElementCount>28)container.firstElementChild?.remove();
   const minP=Math.min(from,nextValue),maxP=Math.max(from,nextValue),span=Math.max(compact?8:10,maxP-minP);
   const zoneStart=Math.max(0,Math.min(100-span,minP));
   const cutEdge=Math.max(2,Math.min(98,nextValue));
-  const count=(compact?(dir==="down"?8:10):(dir==="down"?14:16))+Math.min(6,Math.round(Math.abs(nextValue-from)/12));
+  const count=dir==="down"?(compact?2:4):(compact?10:16)+Math.min(6,Math.round(Math.abs(nextValue-from)/12));
   const frag=document.createDocumentFragment();
   if(dir==="down"){
    const flash=document.createElement("span");
    flash.className="agy-p agy-p--flash";
    flash.style.left=cutEdge+"%";
    frag.append(flash);
-   setTimeout(()=>flash.remove(),500);
+   setTimeout(()=>flash.remove(),400);
   }
   const diff=Math.abs(nextValue-from);
   if(diff>=0.2){
    const badge=document.createElement("span");
    badge.className="agy-p agy-p--delta agy-p--"+dir;
-   const textVal=diff>=1?Math.round(diff):diff.toFixed(1);
+   const textVal=Number(diff.toFixed(1));
    badge.textContent=(dir==="up"?"+":"-")+textVal+"%";
    const focusPos=dir==="up"?(from+nextValue)/2:cutEdge;
    badge.style.left=(compact?Math.max(30,Math.min(68,focusPos)):Math.max(42,Math.min(55,focusPos))).toFixed(1)+"%";
    frag.append(badge);
-   setTimeout(()=>badge.remove(),1180);
+   setTimeout(()=>badge.remove(),dir==="down"?1580:1180);
   }
   for(let i=0;i<count;i++){
    const p=document.createElement("span");
@@ -46,8 +45,8 @@
    const x=dir==="down"
     ?Math.max(1,Math.min(99,i<6?cutEdge+(Math.random()-.5)*6:zoneStart+span*t+(Math.random()-.5)*4))
     :Math.max(1,Math.min(99,zoneStart+span*Math.random()));
-   const delay=dir==="down"?Math.round(i<6?0:Math.random()*220):Math.round(Math.random()*320);
-   const dur=Math.round((compact?780:980)+Math.random()*340);
+   const delay=dir==="down"?110+i*55:Math.round(Math.random()*320);
+   const dur=dir==="down"?630+i*40:Math.round((compact?780:980)+Math.random()*340);
    p.style.left=x.toFixed(2)+"%";
    p.style.top=(20+Math.random()*60).toFixed(1)+"%";
    p.style.setProperty("--delay",delay+"ms");
@@ -56,10 +55,10 @@
     const kind=i%4===0?"glint":i%3===0?"shard":i%5===0?"spark":"ember";
     p.className="agy-p agy-p--drop agy-p--"+kind;
     if(kind==="glint")p.textContent="✦";
-    const dx=i<5?(Math.random()-.5)*18:(Math.random()-.35)*(compact?24:34);
-    const pop=-(compact?6:9)-Math.random()*(compact?6:10);
-    const dy=(compact?15:24)+Math.random()*(compact?12:18);
-    const size=(compact?3.2:4.2)+Math.random()*(compact?2.4:3.4);
+    const dx=(Math.random()-.5)*(compact?8:14);
+    const pop=-(compact?2:4);
+    const dy=(compact?7:12)+Math.random()*4;
+    const size=(compact?2:3)+Math.random()*1.7;
     p.style.setProperty("--dx",dx.toFixed(1)+"px");
     p.style.setProperty("--pop",pop.toFixed(1)+"px");
     p.style.setProperty("--dy",dy.toFixed(1)+"px");
@@ -88,10 +87,13 @@
   const reduced=Boolean(snapshot?.settings?.reducedMotion||matchMedia("(prefers-reduced-motion: reduce)").matches);
   const hostEl=track||bar;
   const item=meter?.closest(".screen-quota-item");
-  const clearDelta=()=>{for(const el of [hostEl,label,item])if(el)delete el.dataset.delta;};
+  const clearDelta=()=>{
+   for(const el of [hostEl,label,item])if(el)delete el.dataset.delta;
+   particles?.replaceChildren();
+  };
   if(!known){
    cancelAnimationFrame(slot.raf);clearTimeout(slot.deltaTimer);slot.raf=0;slot.shown=null;slot.target=null;
-   clearDelta();if(particles)particles.replaceChildren();onFrame(null);return;
+   clearDelta();onFrame(null);return;
   }
   const prevTarget=slot.target;
   if(prevTarget===nextValue){
@@ -100,15 +102,14 @@
   }
   const from=typeof slot.shown==="number"?slot.shown:(typeof prevTarget==="number"?prevTarget:nextValue);
   slot.target=nextValue;
-  if(reduced||typeof prevTarget!=="number"||Math.abs(nextValue-from)<0.05){
+  if(reduced||typeof prevTarget!=="number"||Math.abs(nextValue-prevTarget)<0.05){
    cancelAnimationFrame(slot.raf);clearTimeout(slot.deltaTimer);slot.raf=0;slot.shown=nextValue;
-   clearDelta();if(particles)particles.replaceChildren();onFrame(nextValue);return;
+   clearDelta();onFrame(nextValue);return;
   }
-  const dir=nextValue>from?"up":"down";
-  const rawWidth=Math.max(3.5,Math.abs(nextValue-from));
-  const deltaWidth=Math.min(100,rawWidth);
-  const rawLeft=dir==="up"?from:nextValue;
-  const deltaLeft=Math.max(0,Math.min(100-deltaWidth,rawLeft));
+  // The interpolated value may still be moving in the previous direction.
+  const dir=nextValue>prevTarget?"up":"down";
+  const deltaWidth=Math.abs(nextValue-prevTarget);
+  const deltaLeft=Math.min(prevTarget,nextValue);
   const restart=Boolean(hostEl?.dataset?.delta);
   clearDelta();
   if(restart&&hostEl)void hostEl.offsetWidth;
@@ -119,15 +120,16 @@
   }
   if(label)label.dataset.delta=dir;
   if(item)item.dataset.delta=dir;
-  spawnQuotaParticles(particles,dir,from,nextValue,compact);
+  spawnQuotaParticles(particles,dir,prevTarget,nextValue,compact);
   clearTimeout(slot.deltaTimer);
-  slot.deltaTimer=setTimeout(clearDelta,1480);
+  slot.deltaTimer=setTimeout(clearDelta,dir==="down"?1640:1480);
   cancelAnimationFrame(slot.raf);
-  const start=performance.now(),duration=dir==="down"?(compact?220:380):640;
+  const start=performance.now(),duration=dir==="down"?(compact?760:960):520;
+  const animationFrom=(dir==="up"&&from>nextValue)||(dir==="down"&&from<nextValue)?prevTarget:from;
   const step=now=>{
    const t=Math.min(1,(now-start)/duration);
-   const ease=1-(1-t)**3;
-   const val=from+(nextValue-from)*ease;
+   const ease=dir==="down"?t*t*(3-2*t):1-(1-t)**3;
+   const val=animationFrom+(nextValue-animationFrom)*ease;
    slot.shown=val;
    onFrame(val);
    if(t<1)slot.raf=requestAnimationFrame(step);
@@ -282,9 +284,13 @@
     if(suffix!=="-context"){
      animateQuotaSlot("bubble"+suffix,known?value:null,known,{track,particles,label:percent,onFrame:v=>{
       percent.textContent=v===null?"—":Math.round(v)+"%";
+      fill.style.width=v===null?"100%":v+"%";
      }});
-    }else{percent.textContent=known?Math.round(value)+"%":"—";}
-    fill.style.width=known?value+"%":"100%";track.dataset.known=String(known);
+    }else{
+     percent.textContent=known?Math.round(value)+"%":"—";
+     fill.style.width=known?value+"%":"100%";
+    }
+    track.dataset.known=String(known);
     track.dataset.level=!known?"unknown":value<=10?"critical":value<=30?"low":"normal";
     percent.dataset.level=track.dataset.level;
     if(known)track.setAttribute("aria-valuenow",value);else track.removeAttribute("aria-valuenow");
@@ -443,18 +449,54 @@
  }
  function activate(){manualScan=false;clearTimeout(scanFeedbackTimer);scanFeedbackTimer=null;manualBubble=true;stopCue();stopReaction();stopBlink();if(!$("update-note").hidden)dismissUpdate();affection();spinRefresh();showQuota();}
  function showQuota(){clearTimeout(timeout);temporary=null;closed=false;armBubble();selected="quota";if(!snapshot.settings.bubbleOn||snapshot.settings.bubblePage!=="quota")api.save({bubblePage:"quota",bubbleOn:true});if(!snapshot.settings.manualQuota)api.command("quota-refresh");render();}
- motion.addEventListener("pointerdown",e=>{if(e.button!==0)return;stopCue();stopReaction();stopBlink();pointer={id:e.pointerId,x:e.screenX,y:e.screenY,moved:false};motion.setPointerCapture(e.pointerId);animatePress(true);api.pointer({action:"down",point:{x:e.screenX,y:e.screenY}});play("press");});
+ motion.addEventListener("pointerdown",e=>{
+  if(e.button!==0)return;
+  stopCue();stopReaction();stopBlink();
+  pointer={id:e.pointerId,x:e.screenX,y:e.screenY,moved:false};
+  try{motion.setPointerCapture(e.pointerId);}catch{}
+  animatePress(true);void api.pointer({action:"down",point:{x:e.screenX,y:e.screenY}}).catch(()=>{});
+  play("press");
+ });
  motion.addEventListener("pointermove",e=>{
-  if(pointer){if(Math.hypot(e.screenX-pointer.x,e.screenY-pointer.y)>8)pointer.moved=true;api.pointer({action:"move",point:{x:e.screenX,y:e.screenY}});return;}
+  if(pointer){
+   if(!(e.buttons&1)){void release(true);return;}
+   if(Math.hypot(e.screenX-pointer.x,e.screenY-pointer.y)>8)pointer.moved=true;
+   if(pointer.moved)void api.pointer({action:"move",point:{x:e.screenX,y:e.screenY}}).catch(()=>{});
+   return;
+  }
   const now=Date.now();hoverCount=now-hoverTime<250?hoverCount+1:1;hoverTime=now;if(hoverCount>16&&now-petAt>12000){hoverCount=0;petAt=now;api.pointer("pet");}
  });
- async function release(cancel=false){if(!pointer)return;pointer=null;const result=await api.pointer(cancel?"cancel":"up");animatePress(false);play("release");if(!result?.moved&&!cancel){activate();reaction(false,true);}}
- motion.addEventListener("pointerup",()=>release());motion.addEventListener("pointercancel",()=>release(true));motion.addEventListener("lostpointercapture",()=>release(true));window.addEventListener("blur",()=>release(true));
+ let lastPointerRelease=-Infinity;
+ function release(cancel=false){
+  if(!pointer)return;
+  const {moved,id}=pointer;
+  pointer=null;lastPointerRelease=performance.now();
+  if(motion.hasPointerCapture(id))motion.releasePointerCapture(id);
+  animatePress(false);play("release");
+  void api.pointer(cancel?"cancel":"up").catch(()=>{});
+  if(!moved&&!cancel){activate();reaction(false,true);}
+ }
+ window.addEventListener("pointerup",e=>{if(e.button===0&&e.pointerId===pointer?.id)release();},true);
+ motion.addEventListener("pointercancel",()=>release(true));
+ motion.addEventListener("lostpointercapture",()=>release(true));
+ window.addEventListener("blur",()=>release(true));
+ document.addEventListener("visibilitychange",()=>{if(document.hidden)release(true);});
+ motion.addEventListener("click",e=>{
+  if(e.detail&&performance.now()-lastPointerRelease>250){activate();reaction(false,true);}
+ });
  motion.addEventListener("keydown",e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();activate();reaction(false,true);}});
- function updateHit(target){const active=!!target?.closest(".interactive");if(hit!==active){hit=active;api.hit(active);}}
- window.addEventListener("mousemove",e=>updateHit(e.target));
- api.onCursorHit?.(({x,y})=>updateHit(document.elementFromPoint(x,y)));
- window.addEventListener("mouseleave",()=>{hit=false;api.hit(false);});
+ function updateHit(target,refresh=false){const active=!!target?.closest(".interactive");if(refresh||hit!==active){hit=active;api.hit(active);}}
+ let lastCursorMove=-Infinity;
+ window.addEventListener("mousemove",e=>{
+  lastCursorMove=performance.now();
+  updateHit(document.elementFromPoint(e.clientX,e.clientY));
+ });
+ api.onCursorHit?.(({x,y})=>{
+  // Use the sampled cursor only when Chromium's forwarded movement has gone quiet.
+  if(performance.now()-lastCursorMove>=32)updateHit(document.elementFromPoint(x,y),true);
+ });
+ // Changing native passthrough can synthesize a leave while the cursor is still on the character.
+ if(!api.onCursorHit)window.addEventListener("mouseleave",()=>{hit=false;api.hit(false);});
  api.subscribe(data=>{if(snapshot&&(!data.settings.sound||data.settings.soundSet!==snapshot.settings.soundSet||data.settings.volume!==snapshot.settings.volume))stopSound();snapshot=data;if(!personality)return;if(!data.settings.easterEggs){stopCue();stopBlink();}if(!data.settings.easterEggs||!["idle","offline","pressed","release"].includes(data.state)){stopReaction();if(!["idle","warning","offline"].includes(data.state))stopBlink();}render();});
  api.onStep(step=>{if(!closed&&!temporary&&selected!=="quota"&&snapshot?.settings.bubbleOn&&snapshot.settings.turnCostOn&&performance.now()-lastStepNotice>=120000){lastStepNotice=performance.now();message("模型步骤完成",format(step.tokens.total)+" tokens","输入 "+format(step.tokens.input)+" · 输出 "+format(step.tokens.output),snapshot.settings.turnCostDurationMs,"真实本机记录 · 非整轮计费");if(!step.silent)play("release");}});
  api.onQuotaPopup(()=>{

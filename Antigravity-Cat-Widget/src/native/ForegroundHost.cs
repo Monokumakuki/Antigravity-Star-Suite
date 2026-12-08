@@ -79,6 +79,11 @@ internal static class ForegroundHost {
             !(DwmGetWindowAttribute(w,14,out cloaked,4)==0&&cloaked!=0);
     }
     private static bool IsTopmost(IntPtr w) {return (GetWindowLongPtr(w,-20).ToInt64()&8)!=0;}
+    private static bool HasHostAbove(IntPtr widget) {
+        for(IntPtr window=GetWindow(widget,3);window!=IntPtr.Zero;window=GetWindow(window,3))
+            if(Available(window)&&IsHost(window))return true;
+        return false;
+    }
     private static void StackWithHost(IntPtr widget,IntPtr host) {
         if(widget==IntPtr.Zero||!IsWindow(widget))return;
         // Preserve Electron's ownership/visibility; never move the host's owner group.
@@ -97,6 +102,28 @@ internal static class ForegroundHost {
         long widgetValue=0;if(args.Length>1)Int64.TryParse(args[1],out widgetValue);
         IntPtr widget=new IntPtr(widgetValue),trackedHost=IntPtr.Zero;
         if(widget!=IntPtr.Zero)new Thread(delegate(){try{Console.ReadLine();}catch{}stopping=true;}){IsBackground=true}.Start();
+        if(args.Length>2&&args[2]=="--desktop-topmost"){
+            uint ownerPid;
+            WinEvent wake=delegate{};
+            IntPtr foregroundHookDesktop=SetWinEventHook(3,3,IntPtr.Zero,wake,0,0,0);
+            IntPtr reorderHookDesktop=SetWinEventHook(0x8004,0x8004,IntPtr.Zero,wake,0,0,0);
+            try{
+                while(!stopping&&IsWindow(widget)){
+                    GetWindowThreadProcessId(widget,out ownerPid);
+                    if(ownerPid!=parentId)break;
+                    Message queued;
+                    while(PeekMessage(out queued,IntPtr.Zero,0,0,1)){}
+                    if(Available(widget)&&(!IsTopmost(widget)||HasHostAbove(widget)))
+                        SetWindowPos(widget,new IntPtr(-1),0,0,0,0,0x0213);
+                    MsgWaitForMultipleObjectsEx(0,IntPtr.Zero,150,0x04FF,4);
+                }
+            }finally{
+                if(foregroundHookDesktop!=IntPtr.Zero)UnhookWinEvent(foregroundHookDesktop);
+                if(reorderHookDesktop!=IntPtr.Zero)UnhookWinEvent(reorderHookDesktop);
+                GC.KeepAlive(wake);
+            }
+            return;
+        }
         Point hostPoint=new Point();bool hostWasAvailable=false;int restoreGeneration=0;
         Action followHost=delegate(){
             if(widget==IntPtr.Zero||!hostWasAvailable||!Available(trackedHost))return;
