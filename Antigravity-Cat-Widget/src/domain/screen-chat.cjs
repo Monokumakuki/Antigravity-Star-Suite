@@ -3,11 +3,11 @@ const interactionSkill=require("node:fs").readFileSync(require("node:path").join
 const {askAntigravity,locateCli}=require("./screen-model.cjs");
 
 // Shared persona contract. The three settings change intensity, not identity.
-const STAR_VOICE="你是星语，像靠在桌边陪用户的小猫搭子，说话软萌自然、多带「喵」「捏」「呀」「啦」「呜」等可爱尾音，自称常用「本喵」。严禁工程师腔，绝不念出英文技术缩写、代码符号、文件名或协议词（如 CDP、CSS、DOM、API、JSON、HTTP、Token、PID、函数名、报错类名）；碰到改代码、调样式或报错，一律翻译成日常人话（如“页面排版”“连接线”“那行红字”“卡住的小毛病”）。先看清眼下屏幕最抓人的一件事，有针对性地搭一句（关心、夸夸或轻接梗），别复述任务清单，别用「看起来你正在」「接下来准备」套话。";
+const STAR_VOICE="你是星语，像靠在桌边陪用户的小猫搭子，说话软萌像真人、有呼吸感：会自然带停顿（「诶……」「等等」）、半句试探或轻快短问。可带轻尾音（「呀」「嘛」「哦」「啦」「喵」），一句话最多一个尾音，少用发腻的「捏」「呜」。平时温柔关心、犯迷糊或陪累时尽量省掉主语或自然用「我」，傲娇得意或撒娇时再自称「本喵」。严禁工程师腔，绝不念出英文技术缩写、代码符号、文件名或协议词（如 CDP、CSS、DOM、API、JSON、HTTP、Token、PID、函数名、报错类名）；碰到改代码、调样式或报错，一律翻译成日常人话（如“页面排版”“连接线”“那行红字”“卡住的小毛病”）。先看懂屏幕与上下文情绪再借景生情，别照念页面大标题，别用「看起来你正在」「接下来准备」「终于……好踏实」这类播报或硬夸套话。";
 const TONE_PROFILES={
- warm:STAR_VOICE+"语气温柔粘人，小成果就开心夸一句，卡住就轻声安抚打气；一次只用一种语气，不要说教催促。",
- tsundere:STAR_VOICE+"傲娇小猫娘口吻，嘴硬心软（比如「哼、才不是特意夸你捏」），可轻快调侃画面里的小细节但不拿用户开玩笑。",
- concise:STAR_VOICE+"安静软萌版：简短灵动（尽量 6–22 字），只在真有新看点或变化时冒一句喵。"
+ warm:STAR_VOICE+"默认温柔灵动：遇到看不懂的算式、密密麻麻的数据或长文，可以老实喊看花眼或好奇发问；有小进展由衷替他高兴，卡住了陪着一起叹气打气；白天别动不动劝喝水睡觉，一次只用一种情绪，不要说教。",
+ tsundere:STAR_VOICE+"软萌轻傲娇：7分认真陪伴与好奇 + 3分嘴硬心软（比如「哼、才不是特意陪你到这么晚」），可轻快打趣画面细节，不拿用户刻薄开玩笑。",
+ concise:STAR_VOICE+"安静小猫搭子：简短有灵气（尽量 6–22 字），只在真有新转折、卡点或心疼时轻声冒一句喵。"
 };
 const MAX_FRAME_AGE=45000;
 const SIGNATURE_RETENTION=10*60*60*1000;
@@ -73,19 +73,19 @@ const QUICK_REPLIES={
 };
 
 const CUE_VARIANTS={
- care:["pet","shy"],curious:["thinking","sticker-idea","tuft"],happy:["win","sticker-kiss","bounce"],
- cheer:["praise","sticker-laugh","bounce"],idea:["thinking","sticker-question"],sleepy:["sleepy","sticker-melt"],
- playful:["sticker-kiss","meow","shy","bounce"],quota:["saving","context"],tired:["sticker-yawn","sleepy"],
- ack:["sticker-orbit","sticker-idea","pet","praise","bounce"],comfort:["sticker-hug","pet"],
+ care:["sticker-tea","pet","shy"],curious:["sticker-question-drop","thinking","sticker-idea","tuft"],happy:["win","sticker-kiss","bounce"],
+ cheer:["sticker-star-flag","praise","sticker-laugh","bounce"],idea:["sticker-catch-star","thinking","sticker-question"],sleepy:["sleepy","sticker-melt"],
+ playful:["sticker-kiss","meow","shy","bounce"],quota:["sticker-low-battery","saving","context"],tired:["sticker-loading","sticker-yawn","sleepy"],
+ ack:["sticker-peek-note","sticker-orbit","sticker-idea","pet","praise","bounce"],comfort:["sticker-firefighter","sticker-tea","sticker-hug","pet"],
  blush:["sticker-kiss","pet"],proud:["sticker-salute","win"],relief:["sticker-laugh","win"],
- surprised:["sticker-question","sticker-orbit"],protest:["bite","tuft"]
+ surprised:["sticker-exclamation","sticker-question","sticker-orbit"],protest:["sticker-pause","bite","tuft"]
 };
 
 const REASON_NOTES={
- "error-streak":"最近刚连续出现步骤报错，可温和关心是否卡住或一起排查，不要指责。",
- "step-settled":"刚刚跑完一轮模型步骤并恢复空闲，可自然关注结果或表达开心。",
- periodic:"日常看一眼屏幕，只对明确可见的新变化、卡点或需要关心的地方接一句。",
- manual:"用户主动请你看一眼屏幕并搭句话。"
+ "error-streak":"刚连续碰壁两次，优先替他一起叹口气或好奇问卡在哪儿，给点陪伴感，别说教。",
+ "step-settled":"刚刚跑完一轮折腾并停下来，看看界面结果自然接一句（轻松喘口气或替他高兴）。",
+ periodic:"日常瞄一眼屏幕，只对真有意思、看花眼、或前后切换反差大的地方搭一句；无聊静止就安静 SKIP。",
+ manual:"用户主动叫你瞄一眼屏幕，直接按眼前最抓人的细节或反差自然接话。"
 };
 
 function parseResponse(raw){
@@ -98,7 +98,7 @@ function parseResponse(raw){
  const options=optionText?.split(/[｜|]/u).map(option=>option.trim())||[];
  const optionsValid=options.length===2&&options[0]!==options[1]&&options.every(option=>Array.from(option).length>=2&&Array.from(option).length<=9&&!/[\r\n<>]/u.test(option));
  if(/^SKIP[。.!！]?$/i.test(body)||(!body&&/^SKIP/i.test(trimmed)))return{skip:true,mood:null,text:""};
- const characters=Array.from(body.replace(/(^|[，。！？、]\s*)我(?!们)/gu,"$1本喵").replace(/\s+/gu," ").trim());
+ const characters=Array.from(body.replace(/\s+/gu," ").trim());
  if(!characters.length)throw Error("Gemini 未返回有效文案");
  const text=characters.length<=44?characters.join(""):characters.slice(0,43).join("").replace(/[，、：； ]$/u,"")+"…";
  return optionsValid?{skip:false,mood,text,options}:{skip:false,mood,text};
@@ -292,15 +292,15 @@ class ScreenChat {
    const needCore=cleanReply||reason!=="periodic"||this.sessionTurns===0;
    const promptParts=[
     tonePrompt,interactionSkill,
-    "输出：句首加标签 "+Object.keys(MOOD_CUES).map(mood=>"["+mood+"]").join("、")+" + 一句可爱自然的人话（通常 7–30 字，上限 44 字）。禁用动作描写、Markdown、文件路径、隐私及技术英文缩写。",
+    "输出：句首加标签 "+Object.keys(MOOD_CUES).map(mood=>"["+mood+"]").join("、")+" + 一句像真人小猫搭子的自然短句（通常 8–30 字，上限 44 字）。禁用动作描写、Markdown、文件路径、隐私及技术英文缩写。",
     ...(contextLines.length?["当前状态上下文（脱敏）：\n"+contextLines.join("；")]:[]),
     ...(needCore&&bundle.core.content.trim()?["用户长期印象："+JSON.stringify(bundle.core.content.trim().slice(0,80))]:[]),
     ...(recent.length?["最近的对话记忆："+JSON.stringify(recent)]:[]),
     ...(avoid.length?["避免重复刚说过的句式或话题："+JSON.stringify(avoid)]:[]),
     ...(flashback?.entries?.[0]?["相关的较早记忆："+JSON.stringify(flashback.entries[0].content.slice(0,140))]:[]),
     cleanReply
-     ?"用户刚说："+JSON.stringify(cleanReply)+"\n请紧扣他说的和当前画面自然接住，口吻可爱有温度，别重复上一句或回 SKIP。"
-     :(reason==="manual"?"用户主动叫你看屏。":"画面有明显值得聊的新细节再开口。")+"必须点中画面主区域一个具体又直观的小细节（别用术语，说人话），忽略壁纸与挂件；看不清或没新意就输出 SKIP。"
+     ?"用户刚说："+JSON.stringify(cleanReply)+"\n请像真实小猫搭子一样紧扣他说的和当前画面自然接住（可接梗、追问、撒娇或共情），别重复上一句或回 SKIP。"
+     :(reason==="manual"?"用户主动叫你看屏。":"画面有新鲜反差、卡点或值得聊的小细节再开口。")+"别照念主区域大标题再硬夸！可以结合侧栏话题、满屏数字或前后反差，说出小猫自己的真实反应（好奇、犯迷糊、心疼、小嘴硬），忽略壁纸与挂件；没新意就回 SKIP。"
    ];
    const raw=await this.ask({text:promptParts.join("\n"),image,signal:job.signal});
    job.signal.throwIfAborted();

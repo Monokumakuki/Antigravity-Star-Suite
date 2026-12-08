@@ -289,7 +289,33 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 
 .agy-art[data-cue^="sticker-"]:not([data-sticker-ready]) .agy-frame--idle{opacity:1}
 .agy-art .sticker-reaction{object-position:center bottom}
-
+/* Match the character scale independently of the entrance motion. */
+.agy-art[data-cue="sticker-question-drop"]{--sticker-scale:1.18;--sticker-enter:rotate(-4deg);--sticker-accent:rotate(3deg);--sticker-duration:480ms}
+.agy-art[data-cue="sticker-exclamation"]{--sticker-scale:1.23;--sticker-enter:scale(.97);--sticker-accent:scale(1.02);--sticker-duration:470ms}
+.agy-art[data-cue="sticker-catch-star"]{--sticker-scale:1.08;--sticker-enter:rotate(3deg);--sticker-accent:rotate(-2deg);--sticker-duration:490ms}
+.agy-art[data-cue="sticker-low-battery"]{--sticker-scale:1.12;--sticker-enter:rotate(4deg);--sticker-accent:rotate(-3deg);--sticker-duration:490ms}
+.agy-art[data-cue="sticker-star-flag"]{--sticker-scale:1.24;--sticker-enter:rotate(-5deg);--sticker-accent:rotate(4deg);--sticker-duration:560ms}
+.agy-art[data-cue="sticker-pause"]{--sticker-scale:1.19;--sticker-enter:scale(.97);--sticker-accent:scale(1.015);--sticker-duration:460ms}
+.agy-art[data-cue="sticker-peek-note"]{--sticker-scale:1.07;--sticker-enter:translateY(3%);--sticker-accent:none;--sticker-duration:520ms}
+.agy-art[data-cue="sticker-firefighter"]{--sticker-scale:1.22;--sticker-enter:rotate(3deg);--sticker-accent:rotate(-3deg);--sticker-duration:490ms}
+.agy-art[data-cue="sticker-loading"]{--sticker-scale:1.2;--sticker-enter:rotate(-3deg);--sticker-accent:rotate(3deg);--sticker-duration:560ms}
+.agy-art[data-cue="sticker-tea"]{--sticker-scale:1.1;--sticker-enter:scale(.98);--sticker-accent:scale(1.015);--sticker-duration:560ms}
+.agy-art[data-sticker-ready] .sticker-reaction{
+ scale:var(--sticker-scale,1);
+ transform-origin:center bottom;
+}
+.agy-art[data-sticker-ready][data-corner-dock="left"] .sticker-reaction{transform-origin:left bottom}
+.agy-art[data-sticker-ready][data-corner-dock="right"] .sticker-reaction{transform-origin:right bottom}
+.agy-art[data-sticker-ready]:not([data-reduced-motion="true"]) .sticker-reaction{
+ animation:sticker-gesture var(--sticker-duration,0s) ease-out both;
+}
+@keyframes sticker-gesture{
+ from{translate:0 0;transform:var(--sticker-enter,none)}
+ 38%{translate:0 -3%;transform:var(--sticker-accent,none)}
+ 72%{translate:0 0;transform:none}
+ 85%{translate:0 -1%}
+ to{translate:0 0;transform:none}
+}
 .agy-art .widget-tools #screen-toggle{color:#756b98}.agy-art .widget-tools #screen-toggle[aria-pressed="true"]{background:#e2f7ed;border-color:#7eaa9c;color:#397868}
 
 .screen-quota{justify-self:stretch;display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:9px;color:#495979;line-height:1}

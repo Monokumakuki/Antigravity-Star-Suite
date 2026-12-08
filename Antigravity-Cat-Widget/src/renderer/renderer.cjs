@@ -380,7 +380,8 @@
     if(mascot.dataset.cue!==cue)return;
     mascot.dataset.stickerReady="true";
     image.style.opacity="1";
-    if(screenCue&&!snapshot.settings.reducedMotion&&!matchMedia("(prefers-reduced-motion: reduce)").matches){
+    if(screenCue&&!snapshot.settings.reducedMotion&&!matchMedia("(prefers-reduced-motion: reduce)").matches&&
+      !getComputedStyle(image).getPropertyValue("--sticker-duration").trim()){
      image.animate([{translate:"0 0"},{translate:"0 -7px",offset:.42},{translate:"0 0"}],{duration:360,easing:"ease-out"});
     }
    }).catch(()=>{});
@@ -442,7 +443,9 @@
  async function release(cancel=false){if(!pointer)return;pointer=null;const result=await api.pointer(cancel?"cancel":"up");animatePress(false);play("release");if(!result?.moved&&!cancel){activate();reaction(false,true);}}
  motion.addEventListener("pointerup",()=>release());motion.addEventListener("pointercancel",()=>release(true));motion.addEventListener("lostpointercapture",()=>release(true));window.addEventListener("blur",()=>release(true));
  motion.addEventListener("keydown",e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();activate();reaction(false,true);}});
- window.addEventListener("mousemove",e=>{const active=!!e.target.closest(".interactive");if(hit!==active){hit=active;api.hit(active);}});
+ function updateHit(target){const active=!!target?.closest(".interactive");if(hit!==active){hit=active;api.hit(active);}}
+ window.addEventListener("mousemove",e=>updateHit(e.target));
+ api.onCursorHit?.(({x,y})=>updateHit(document.elementFromPoint(x,y)));
  window.addEventListener("mouseleave",()=>{hit=false;api.hit(false);});
  api.subscribe(data=>{if(snapshot&&(!data.settings.sound||data.settings.soundSet!==snapshot.settings.soundSet||data.settings.volume!==snapshot.settings.volume))stopSound();snapshot=data;if(!personality)return;if(!data.settings.easterEggs){stopCue();stopBlink();}if(!data.settings.easterEggs||!["idle","offline","pressed","release"].includes(data.state)){stopReaction();if(!["idle","warning","offline"].includes(data.state))stopBlink();}render();});
  api.onStep(step=>{if(!closed&&!temporary&&selected!=="quota"&&snapshot?.settings.bubbleOn&&snapshot.settings.turnCostOn&&performance.now()-lastStepNotice>=120000){lastStepNotice=performance.now();message("模型步骤完成",format(step.tokens.total)+" tokens","输入 "+format(step.tokens.input)+" · 输出 "+format(step.tokens.output),snapshot.settings.turnCostDurationMs,"真实本机记录 · 非整轮计费");if(!step.silent)play("release");}});

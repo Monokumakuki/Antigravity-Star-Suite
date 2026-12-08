@@ -1,4 +1,4 @@
-const {app,desktopCapturer,BrowserWindow,screen,Tray,Menu,ipcMain,nativeImage,globalShortcut,shell,powerMonitor}=require("electron");
+const {app,desktopCapturer,BrowserWindow,screen,Tray,Menu,ipcMain,nativeImage,globalShortcut,shell,powerMonitor,dialog}=require("electron");
 const path=require("node:path"),os=require("node:os");
 const {SettingsManager}=require("../domain/settings.cjs"),{UsageLedger}=require("../domain/ledger.cjs"),{WidgetStateMachine}=require("../domain/state-machine.cjs"),{TranscriptAdapter}=require("../adapters/transcript-adapter.cjs"),{AudioManager}=require("../domain/audio-manager.cjs");
 const {HostQuotaAdapter}=require("../adapters/host-quota.cjs");
@@ -16,7 +16,21 @@ app.disableHardwareAcceleration();
 if(!app.requestSingleInstanceLock())app.quit();
 else if(process.argv.includes("--quit"))app.quit();
 else{
- let update=null,updateTimer;
+ let update=null,updateTimer,releaseCheck,manualReleaseCheck=false;
+ let desktopTopmostWorker;
+ function syncDesktopTopmost(){
+  const wanted=!quitting&&process.platform==="win32"&&!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop")&&win&&!win.isDestroyed();
+  if(!wanted&&desktopTopmostWorker){
+   desktopTopmostWorker.kill();
+   desktopTopmostWorker=null;
+  }
+  if(!wanted||desktopTopmostWorker)return;
+  const handle=win.getNativeWindowHandle().readBigUInt64LE().toString();
+  const child=require("node:child_process").spawn(path.join(__dirname,"../native/ForegroundHost.exe"),[String(process.pid),handle,"--desktop-topmost"],{windowsHide:true,stdio:["pipe","ignore","ignore"]});
+  desktopTopmostWorker=child;
+  const ended=()=>{if(desktopTopmostWorker===child)desktopTopmostWorker=null;};
+  child.once("error",ended);child.once("exit",ended);
+ }
  let quitting=false,recoveryTimer,visualTimer,visualChecking=false,blankFrames=0,visualCheckInterval=15000,lastVisualCheck=0,uptimeCheckTimer,hostGuard;
  const recoveryLog=reason=>{try{require("node:fs").appendFileSync(path.join(dataDir,"recovery.log"),new Date().toISOString()+" "+reason+"\n");}catch{}};
  let panelTab,hostHideTimer,screenshotCleanupTimer,memoryCleanupTimer,lastAutoQuotaPopupAt=-Infinity,pendingQuotaPopup=null;
@@ -156,12 +170,13 @@ else{
   if("assistantStickers" in changes)void dream.refresh();
   screenChat.configure(settings.getAll());
   if(Object.keys(changes).every(key=>["bubblePage","bubbleOn","ignoreGithubUpdates"].includes(key))){
-   if(oldIgnoreUpdates&&!settings.get("ignoreGithubUpdates"))void refreshRelease();
+   if(oldIgnoreUpdates&&!settings.get("ignoreGithubUpdates"))void refreshRelease().catch(()=>{});
    publish();updateMenu();return snapshot();
   }
   syncQuotaState();
+  syncDesktopTopmost();
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());else foreground.stop();
-  if(win){if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly))applyDesktopPlacement(settings.get("scale")!==oldScale&&!oldHostOnly);win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});syncVisibility();if(partial?.cornerPeek===true&&!cornerDock)dock(facing==="left"?"left":"right");}
+  if(win){if(process.platform==="win32"&&oldHostOnly!==settings.get("hostWindowOnly"))win.setFocusable(settings.get("hostWindowOnly"));if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly))applyDesktopPlacement(settings.get("scale")!==oldScale&&!oldHostOnly);win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});syncVisibility();if(partial?.cornerPeek===true&&!cornerDock)dock(facing==="left"?"left":"right");}
   audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));publish();updateMenu();return snapshot();
  }
  function openSettings(tab="widget"){
@@ -192,6 +207,7 @@ else{
   {label:"仅在 Antigravity 窗口内显示",type:"checkbox",checked:settings.get("hostWindowOnly"),click:()=>apply({hostWindowOnly:!settings.get("hostWindowOnly")})},
   {label:"画面陪伴互动",type:"checkbox",checked:settings.get("screenChat"),click:()=>apply({screenChat:!settings.get("screenChat")})},
   {label:"读屏换新话题",enabled:settings.get("screenChat"),click:()=>screenChat.resetSession("manual")},
+  {label:update?"检查更新  🔴":"检查更新",enabled:!manualReleaseCheck,click:()=>void checkReleaseFromMenu()},
   {label:"显示气泡",type:"checkbox",checked:settings.get("bubbleOn"),click:()=>apply({bubbleOn:!settings.get("bubbleOn")})},
   {label:"启用呼吸动效",type:"checkbox",checked:settings.get("breathing"),click:()=>apply({breathing:!settings.get("breathing")})},
   {label:"底角吸附只露头部",type:"checkbox",checked:settings.get("cornerPeek"),click:()=>apply({cornerPeek:!settings.get("cornerPeek")})},
@@ -201,9 +217,18 @@ else{
  }
  function createWindow(){
   const placement=applyDesktopPlacement(false);
-  win=new BrowserWindow({...placement.bounds,frame:false,transparent:true,hasShadow:false,resizable:false,skipTaskbar:true,alwaysOnTop:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),show:false,
+  win=new BrowserWindow({...placement.bounds,frame:false,transparent:true,hasShadow:false,resizable:false,skipTaskbar:true,focusable:process.platform!=="win32"||settings.get("hostWindowOnly"),alwaysOnTop:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),show:false,
    webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
   win.loadFile(path.join(__dirname,"../renderer/index.html"));win.once("ready-to-show",show);win.on("closed",()=>{foreground.stop();win=null;if(!quitting)setTimeout(show,250);});
+  const pointerWindow=win;
+  // Windows can stop forwarding mouse moves after a transparent window loses focus.
+  const hitTimer=setInterval(()=>{
+   if(pointerWindow.isDestroyed()||!pointerWindow.isVisible()||pointerWindow.webContents.isLoading()||drag||settings.get("clickThrough"))return;
+   const point=screen.getCursorScreenPoint(),area=pointerWindow.getContentBounds();
+   const x=point.x-area.x,y=point.y-area.y;
+   if(x>=0&&y>=0&&x<area.width&&y<area.height)pointerWindow.webContents.send("widget:cursor-hit",{x,y});
+  },50);
+  pointerWindow.once("closed",()=>clearInterval(hitTimer));
   win.webContents.setWindowOpenHandler(()=>({action:"deny"}));win.webContents.on("will-navigate",e=>e.preventDefault());
   win.webContents.on("render-process-gone",()=>{if(!quitting&&win&&!win.isDestroyed())win.destroy();});
   win.webContents.on("did-finish-load",()=>{blankFrames=0;publish();});
@@ -366,12 +391,31 @@ else{
   else if(!args.includes("--background"))recall();
  });
  async function refreshRelease(){
-  if(quitting||settings.get("ignoreGithubUpdates"))return;
-  try{
-   if(update?.busy)return;
+  if(quitting||update?.busy)return update;
+  if(!releaseCheck)releaseCheck=(async()=>{
    const next=await checkRelease(version);
-   if(!quitting&&(next?.version!==update?.version)){update=next;publish();}
-  }catch{}
+   if(!quitting&&!update?.busy&&next?.version!==update?.version){update=next;publish();updateMenu();}
+   return update;
+  })().finally(()=>{releaseCheck=null;});
+  return releaseCheck;
+ }
+ async function checkReleaseFromMenu(){
+  if(manualReleaseCheck)return;
+  manualReleaseCheck=true;updateMenu();
+  try{
+   const next=await refreshRelease();
+   if(quitting)return;
+   const {response}=await dialog.showMessageBox({
+    type:"info",title:"星语套件 · 检查更新",
+    message:next?"发现新版本 v"+next.version:"当前已是最新版本",
+    detail:"当前版本 v"+version,
+    buttons:next?["打开发布页","关闭"]:["确定"],
+    cancelId:next?1:0
+   });
+   if(next&&response===0)await shell.openExternal("https://github.com/Monokumakuki/Antigravity-Star-Suite/releases/latest");
+  }catch{
+   if(!quitting)await dialog.showMessageBox({type:"warning",title:"星语套件 · 检查更新",message:"暂时无法检查更新，请稍后重试。"});
+  }finally{manualReleaseCheck=false;if(!quitting)updateMenu();}
  }
  app.whenReady().then(()=>{
   createWindow();screenChat.configure(settings.getAll());if(process.argv.includes("--wallpaper-settings"))openSettings("skin");tray=new Tray(nativeImage.createFromPath(path.join(__dirname,"../../assets/character-packs/gemini-star-v1/frames/idle.png")).resize({width:24,height:24}));
@@ -379,7 +423,8 @@ else{
   globalShortcut.register("CommandOrControl+Alt+G",recall);globalShortcut.register("CommandOrControl+Alt+Shift+G",()=>{apply({clickThrough:false});recall();});
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());
   audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));
-  const releaseDelay=setTimeout(()=>{void refreshRelease();updateTimer=setInterval(refreshRelease,6*60*60*1000);updateTimer.unref?.();},60000);releaseDelay.unref?.();
+  const checkInBackground=()=>void refreshRelease().catch(()=>{});
+  const releaseDelay=setTimeout(()=>{checkInBackground();updateTimer=setInterval(checkInBackground,6*60*60*1000);updateTimer.unref?.();},60000);releaseDelay.unref?.();
   setTimeout(()=>{
    if(!process.argv.some(arg=>arg.startsWith("--data-dir=")))void require("../domain/install-host-addons.cjs").installHostAddons().catch(error=>console.warn("Antigravity 扩展安装失败：",error.message));
    void purgeScreenCaptures();screenshotCleanupTimer=setInterval(purgeScreenCaptures,10*60*1000);
@@ -392,7 +437,9 @@ else{
    quotaAdapter.start();
    void ledger.load().then(()=>{adapter.start({async:true});});
   },100);
-  recoveryTimer=setInterval(()=>{if(!win||win.isDestroyed()){show();return;}if(settings.get("hostWindowOnly"))foreground.start(win.getNativeWindowHandle());},2000);
+  recoveryTimer=setInterval(()=>{if(!win||win.isDestroyed()){show();return;}if(settings.get("hostWindowOnly"))foreground.start(win.getNativeWindowHandle());
+   syncDesktopTopmost();
+  },500);
   // Adaptive visual check interval based on uptime
   uptimeCheckTimer=setInterval(()=>{
    const uptime=process.uptime();
@@ -426,7 +473,7 @@ else{
   screen.on("display-removed",syncDisplay);
   screen.on("display-metrics-changed",syncDisplay);
  });
- app.on("before-quit",event=>{if(event.defaultPrevented)return;quitting=true;cancelHostHide();clearTimeout(pendingQuotaPopup?.timer);pendingQuotaPopup=null;clearInterval(screenshotCleanupTimer);clearInterval(memoryCleanupTimer);screenChat.stop();clearInterval(updateTimer);clearInterval(visualTimer);clearInterval(uptimeCheckTimer);clearInterval(recoveryTimer);clearInterval(dragTimer);hostGuard?.stop();foreground.stop();adapter.stop();quotaAdapter.stop();sm.destroy();clearTimeout(saveTimer);ledger.save();globalShortcut.unregisterAll();tray?.destroy();});
+ app.on("before-quit",event=>{if(event.defaultPrevented)return;quitting=true;syncDesktopTopmost();cancelHostHide();clearTimeout(pendingQuotaPopup?.timer);pendingQuotaPopup=null;clearInterval(screenshotCleanupTimer);clearInterval(memoryCleanupTimer);screenChat.stop();clearInterval(updateTimer);clearInterval(visualTimer);clearInterval(uptimeCheckTimer);clearInterval(recoveryTimer);clearInterval(dragTimer);hostGuard?.stop();foreground.stop();adapter.stop();quotaAdapter.stop();sm.destroy();clearTimeout(saveTimer);ledger.save();globalShortcut.unregisterAll();tray?.destroy();});
  app.on("window-all-closed",()=>{if(!tray)app.quit();});
 }
 

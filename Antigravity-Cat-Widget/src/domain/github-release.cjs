@@ -12,6 +12,7 @@ function newerRelease(current,location){
 }
 async function checkRelease(current,request=fetch){
  const response=await request(releaseRoot+"/latest",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(7000)});
+ if(response.status>=400)throw Error("GitHub 更新检查失败（HTTP "+response.status+"）");
  if(response.status<300||response.status>=400)return null;
  return newerRelease(current,response.headers.get("location"));
 }

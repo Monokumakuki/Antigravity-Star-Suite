@@ -14,6 +14,8 @@
    if(this.random()>=.42)return null;
    this.nextAmbientAt=now+42000;
    const pool=["sweat","sweat","sticker-melt","sticker-yawn","sticker-question","sticker-idea","sticker-orbit","sticker-laugh","proud"];
+   pool.push("sticker-question-drop","sticker-exclamation","sticker-catch-star","sticker-low-battery",
+    "sticker-star-flag","sticker-pause","sticker-peek-note","sticker-firefighter","sticker-loading","sticker-tea");
    const filtered=pool.filter(item=>item!==this.lastAmbient);
    const pick=filtered[Math.floor(this.random()*filtered.length)%filtered.length]||"sweat";
    this.lastAmbient=pick;
