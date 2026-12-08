@@ -1,4 +1,5 @@
 const releaseRoot="https://github.com/Monokumakuki/Antigravity-Star-Suite/releases";
+const releaseApi="https://api.github.com/repos/Monokumakuki/Antigravity-Star-Suite/releases/tags/";
 function parts(value){return /^v?(\d+)\.(\d+)\.(\d+)$/.exec(value||"")?.slice(1).map(Number);}
 function newerRelease(current,location){
  if(!location)return null;
@@ -14,7 +15,20 @@ async function checkRelease(current,request=fetch){
  const response=await request(releaseRoot+"/latest",{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(7000)});
  if(response.status>=400)throw Error("GitHub 更新检查失败（HTTP "+response.status+"）");
  if(response.status<300||response.status>=400)return null;
- return newerRelease(current,response.headers.get("location"));
+ const update=newerRelease(current,response.headers.get("location"));
+ if(!update)return null;
+ try{
+  const tag=update.url.split("/").at(-1);
+  const notesResponse=await request(releaseApi+tag,{signal:AbortSignal.timeout(3500)});
+  if(!notesResponse.ok)return update;
+  const release=await notesResponse.json();
+  if(release.tag_name!==tag||typeof release.body!=="string")return update;
+  const changes=release.body.split(/\r?\n/).map(line=>line.trim())
+   .filter(line=>line&&!/^(#|>|`|\[!|\*\*Full Changelog)/i.test(line))
+   .slice(0,3)
+   .map(line=>Array.from(line.replace(/^[-*+]\s+/,"").replace(/\[([^\]]+)\]\([^)]+\)/g,"$1").replace(/[`*]/g,"")).slice(0,63).join(""));
+  return {...update,changes};
+ }catch{return update;}
 }
 async function downloadUpdate(update,directory,request=fetch){
  const fs=require("node:fs/promises"),path=require("node:path"),crypto=require("node:crypto");

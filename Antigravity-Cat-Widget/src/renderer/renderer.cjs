@@ -2,7 +2,7 @@
  const api=window.widgetApi,$=id=>document.getElementById(id),mascot=$("mascot");
  let lastStepNotice=-Infinity;
  let snapshot,selected="quota",closed=true,temporary=null,timeout,pointer=null,gesture=0,currentSound=null,petAt=0,hoverCount=0,hoverTime=0,hit=null;
- let dismissedVersion,screenTurn,screenTimer,suppressedScreenTurn,manualBubble=false,manualScan=false,scanFeedbackTimer;
+ let dismissedVersion,lastUpdatePrompt=0,screenTurn,screenTimer,suppressedScreenTurn,manualBubble=false,manualScan=false,scanFeedbackTimer;
  let personality,talkState,talkLine,eggTimer,cueTimer,blinkTimer,blinkFrameTimer,autoHide,hideAnimation,lastBubbleOpen=null;
  const quotaTweens=new Map();
  function formatCountdown(targetMs,nowMs=Date.now()){
@@ -252,8 +252,16 @@
   if(!snapshot)return;const s=snapshot.settings,l=snapshot.ledger;
   const size=snapshot.displayScale||s.scale;mascot.style.setProperty("--agy-width",size+"px");mascot.style.setProperty("--bubble-scale",size/220);mascot.style.setProperty("--agy-shift",(snapshot.artShift||0)+"px");mascot.dataset.state=snapshot.state;mascot.dataset.dock=snapshot.dockSide||"";mascot.dataset.cornerDock=snapshot.cornerDock||"";mascot.dataset.cornerPeek=String(Boolean(s.cornerPeek));mascot.dataset.breathing=String(s.breathing!==false);mascot.dataset.facing=snapshot.facing||"left";mascot.dataset.reducedMotion=String(s.reducedMotion);
   const update=snapshot.update;
-  $("update-note").hidden=!update||s.ignoreGithubUpdates||dismissedVersion===update.version;
-  if(update){$("update-version").textContent=update.message||"GitHub 新版本 v"+update.version;$("update-open").disabled=!!update.busy;$("update-open").textContent=update.busy?"正在更新…":"立即更新";}
+  if(snapshot.manualUpdatePrompt&&snapshot.manualUpdatePrompt!==lastUpdatePrompt)dismissedVersion=null;
+  lastUpdatePrompt=snapshot.manualUpdatePrompt||0;
+  $("update-note").hidden=!update||(!lastUpdatePrompt&&s.ignoreGithubUpdates)||dismissedVersion===update.version;
+  if(update){
+   const heading="GitHub 新版本 v"+update.version;
+   const changes=(update.changes||[]).map(line=>"• "+line);
+   $("update-version").textContent=[heading,...changes,update.message].filter(Boolean).join("\n");
+   $("update-open").disabled=!!update.busy;
+   $("update-open").textContent=update.busy?"正在更新…":"立即更新";
+  }
   const screenOpen=renderScreen();bubbleVisibility(!closed&&s.bubbleOn&&$("update-note").hidden&&!screenOpen);if(screenOpen)$("bubble").hidden=true;for(const id of ["quota","value","detail","history","cache-panel"])$(id).hidden=true;
   $("value").removeAttribute("title");$("title").textContent="Gemini Models";$("meta").textContent="";$("page").textContent=(pages.indexOf(selected)+1)+" / "+pages.length;
   $("bubble").dataset.page=temporary?"notice":selected;
@@ -359,7 +367,7 @@
   icon.animate([{transform:"rotate(0deg)"},{transform:"rotate(360deg)"}],{duration:430,easing:"ease-out"});
  }
  $("refresh-quota").onclick=()=>{spinRefresh();showQuota();};
- function dismissUpdate(){dismissedVersion=snapshot.update?.version;render();}
+ function dismissUpdate(){dismissedVersion=snapshot.update?.version;api.command("dismiss-update");render();}
  $("update-open").onclick=()=>api.command("github-release");
  $("update-later").onclick=dismissUpdate;
  $("update-never").onclick=()=>{api.save({ignoreGithubUpdates:true});dismissUpdate();};

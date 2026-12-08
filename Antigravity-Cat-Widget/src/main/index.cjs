@@ -1,4 +1,4 @@
-const {app,desktopCapturer,BrowserWindow,screen,Tray,Menu,ipcMain,nativeImage,globalShortcut,shell,powerMonitor,dialog}=require("electron");
+const {app,desktopCapturer,BrowserWindow,screen,Tray,Menu,ipcMain,nativeImage,globalShortcut,shell,powerMonitor,dialog,net}=require("electron");
 const path=require("node:path"),os=require("node:os");
 const {SettingsManager}=require("../domain/settings.cjs"),{UsageLedger}=require("../domain/ledger.cjs"),{WidgetStateMachine}=require("../domain/state-machine.cjs"),{TranscriptAdapter}=require("../adapters/transcript-adapter.cjs"),{AudioManager}=require("../domain/audio-manager.cjs");
 const {HostQuotaAdapter}=require("../adapters/host-quota.cjs");
@@ -16,7 +16,7 @@ app.disableHardwareAcceleration();
 if(!app.requestSingleInstanceLock())app.quit();
 else if(process.argv.includes("--quit"))app.quit();
 else{
- let update=null,updateTimer,releaseCheck,manualReleaseCheck=false;
+ let update=null,updateTimer,releaseCheck,manualReleaseCheck=false,manualUpdatePrompt=0;
  let desktopTopmostWorker;
  function syncDesktopTopmost(){
   const wanted=!quitting&&process.platform==="win32"&&!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop")&&win&&!win.isDestroyed();
@@ -82,7 +82,7 @@ else{
    return {image:frame.toJPEG(desktop?64:70),signature,source:sourceId};
   }
  });
- const snapshot=()=>{ledger.quotaRemainingPercent=settings.get("manualQuota")===true?settings.get("manualPercent"):null;return{artShift,dockSide,cornerDock,update:settings.get("ignoreGithubUpdates")?null:update,screenChat:screenChat.state,screenConnection,quotaWindows:quotaAdapter.snapshot,facing,state:sm.currentState,persistentState:sm.persistentState,dialogue:dialogue.lines,dialogueReactions:dialogue.reactions,settings:settings.getAll(),displayScale:displayScale||settings.get("scale"),visibility:{supported:process.platform==="win32",foreground:foreground.state.kind,nativeAttached:foreground.state.attached===true,withinHost:!!hostArea},ledger:ledger.getSnapshot(),source,presets:audio.getPresetList()};};
+ const snapshot=()=>{ledger.quotaRemainingPercent=settings.get("manualQuota")===true?settings.get("manualPercent"):null;return{artShift,dockSide,cornerDock,manualUpdatePrompt,update:settings.get("ignoreGithubUpdates")&&!manualUpdatePrompt?null:update,screenChat:screenChat.state,screenConnection,quotaWindows:quotaAdapter.snapshot,facing,state:sm.currentState,persistentState:sm.persistentState,dialogue:dialogue.lines,dialogueReactions:dialogue.reactions,settings:settings.getAll(),displayScale:displayScale||settings.get("scale"),visibility:{supported:process.platform==="win32",foreground:foreground.state.kind,nativeAttached:foreground.state.attached===true,withinHost:!!hostArea},ledger:ledger.getSnapshot(),source,presets:audio.getPresetList()};};
  const send=(channel,data)=>{for(const w of [win,panel])if(w&&!w.isDestroyed())w.webContents.send(channel,data);};
  const publish=()=>send("widget:snapshot",snapshot());
  function syncQuotaState(){if(["idle","warning"].includes(sm.persistentState))sm.setPersistentState((settings.get("manualQuota")?[settings.get("manualPercent"),settings.get("manualWeeklyPercent")]:[quotaAdapter.snapshot.fiveHour,quotaAdapter.snapshot.weekly]).some(v=>typeof v==="number"&&v<=20)?"warning":"idle");}
@@ -269,7 +269,13 @@ else{
   else if(command==="dock-left")dock("left");else if(command==="dock-right")dock("right");
   else if(command==="show-bubble")apply({bubbleOn:true});
   else if(command==="preview-reaction")send("widget:reaction",{});
-  else if(command==="github-release"&&update&&!update.busy){
+  else if(command==="github-release")startUpdate();
+  else if(command==="dismiss-update"&&manualUpdatePrompt){manualUpdatePrompt=0;publish();}
+  else if(command==="quota-refresh")quotaAdapter.openNativeQuota().catch(()=>{});
+  else if(command==="refresh"){adapter.scan();quotaAdapter.tick();publish();}
+ });
+ function startUpdate(){
+  if(!update||update.busy)return;
    const release=update;
    update={...release,busy:true,message:"正在下载并校验更新…"};publish();
    void downloadUpdate(release,path.join(dataDir,"updates")).then(async file=>{
@@ -285,9 +291,6 @@ else{
     update={...release,message:"安装器已打开"};
    }).catch(error=>{update={...release,message:"更新失败 · "+error.message};}).finally(publish);
   }
-  else if(command==="quota-refresh")quotaAdapter.openNativeQuota().catch(()=>{});
-  else if(command==="refresh"){adapter.scan();quotaAdapter.tick();publish();}
- });
  async function testScreenConnection(){
   if(screenTesting)return;
   screenTesting=true;screenConnection="正在测试 Gemini 4 Hydrogen…";publish();
@@ -393,7 +396,7 @@ else{
  async function refreshRelease(){
   if(quitting||update?.busy)return update;
   if(!releaseCheck)releaseCheck=(async()=>{
-   const next=await checkRelease(version);
+   const next=await checkRelease(version).catch(()=>checkRelease(version,net.fetch));
    if(!quitting&&!update?.busy&&next?.version!==update?.version){update=next;publish();updateMenu();}
    return update;
   })().finally(()=>{releaseCheck=null;});
@@ -405,16 +408,28 @@ else{
   try{
    const next=await refreshRelease();
    if(quitting)return;
+   if(next){
+    show();
+    if(win?.isVisible()){
+     manualUpdatePrompt++;
+     publish();
+     return;
+    }
+   }
    const {response}=await dialog.showMessageBox({
     type:"info",title:"星语套件 · 检查更新",
     message:next?"发现新版本 v"+next.version:"当前已是最新版本",
-    detail:"当前版本 v"+version,
-    buttons:next?["打开发布页","关闭"]:["确定"],
+    detail:["当前版本 v"+version,...(next?.changes||[]).map(line=>"• "+line)].join("\n"),
+    buttons:next?["立即更新","关闭"]:["确定"],
     cancelId:next?1:0
    });
-   if(next&&response===0)await shell.openExternal("https://github.com/Monokumakuki/Antigravity-Star-Suite/releases/latest");
-  }catch{
-   if(!quitting)await dialog.showMessageBox({type:"warning",title:"星语套件 · 检查更新",message:"暂时无法检查更新，请稍后重试。"});
+   if(next&&response===0)startUpdate();
+  }catch(error){
+   console.warn("GitHub 更新检查失败",error.cause?.code||error.message);
+   if(!quitting){
+    const {response}=await dialog.showMessageBox({type:"warning",title:"星语套件 · 检查更新",message:"暂时无法检查更新。",buttons:["打开发布页","关闭"],cancelId:1});
+    if(response===0)await shell.openExternal("https://github.com/Monokumakuki/Antigravity-Star-Suite/releases/latest");
+   }
   }finally{manualReleaseCheck=false;if(!quitting)updateMenu();}
  }
  app.whenReady().then(()=>{
