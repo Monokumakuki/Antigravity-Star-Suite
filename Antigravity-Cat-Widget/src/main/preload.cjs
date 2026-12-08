@@ -4,8 +4,9 @@ contextBridge.exposeInMainWorld("widgetApi",{
  command:v=>ipcRenderer.send("widget:command",v),screenReply:text=>ipcRenderer.invoke("widget:screen-reply",text),pointer:v=>ipcRenderer.invoke("widget:pointer",v),
  hit:v=>ipcRenderer.send("widget:hit",v),audio:v=>ipcRenderer.invoke("widget:audio",v),
  subscribe:callback=>{const h=(_e,data)=>callback(data);ipcRenderer.on("widget:snapshot",h);return()=>ipcRenderer.removeListener("widget:snapshot",h);},
- onStep:callback=>{const h=(_e,data)=>callback(data);ipcRenderer.on("widget:step",h);return()=>ipcRenderer.removeListener("widget:step",h);}
- ,onReaction:callback=>{const h=()=>callback();ipcRenderer.on("widget:reaction",h);return()=>ipcRenderer.removeListener("widget:reaction",h);}
+ onStep:callback=>{const h=(_e,data)=>callback(data);ipcRenderer.on("widget:step",h);return()=>ipcRenderer.removeListener("widget:step",h);},
+ onQuotaPopup:callback=>{const h=(_e,data)=>callback(data);ipcRenderer.on("widget:quota-popup",h);return()=>ipcRenderer.removeListener("widget:quota-popup",h);},
+ onReaction:callback=>{const h=()=>callback();ipcRenderer.on("widget:reaction",h);return()=>ipcRenderer.removeListener("widget:reaction",h);}
 });
 
 contextBridge.exposeInMainWorld("dreamApi",{

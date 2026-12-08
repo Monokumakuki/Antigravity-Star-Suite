@@ -11,8 +11,24 @@ const TONE_PROFILES={
 };
 const MAX_FRAME_AGE=45000;
 const SIGNATURE_RETENTION=10*60*60*1000;
+const SCREEN_CACHE_CLEAN_INTERVAL_MS=48*60*60*1000;
 const DEFAULT_MAX_SESSION_TURNS=6;
 const SESSION_IDLE_RESET_MS=20*60*1000;
+const AMBIENT_IDLE_CLEANUP_MS=30*60*1000;
+
+function parseEntryTimestamp(entry){
+ const match=/^m_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})_/i.exec(String(entry?.id||""));
+ if(match){
+  const dt=new Date(Number(match[1]),Number(match[2])-1,Number(match[3]),Number(match[4]),Number(match[5]));
+  if(!Number.isNaN(dt.getTime()))return dt.getTime();
+ }
+ const day=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(entry?.date||""));
+ if(day){
+  const dt=new Date(Number(day[1]),Number(day[2])-1,Number(day[3]),23,59,59,999);
+  if(!Number.isNaN(dt.getTime()))return dt.getTime();
+ }
+ return null;
+}
 
 function changedFraction(a,b){
  if(!a||!b||a.length!==b.length||!a.length)return null;
@@ -189,9 +205,48 @@ class ScreenChat {
    const memory=await this.memory(),opts={dataDir:this.dataDir};
    const entries=memory.listJournalEntries("gemini","local-user",opts).filter(entry=>(entry.tags||[]).includes("screen-chat"));
    for(const entry of entries)memory.deleteJournalEntry("gemini","local-user",entry.id,opts);
+   this.lastFrame=null;this.lastSignature=null;this.recentCues=[];
    this.publish(this.state.status,{memoryCount:0});
    return entries.length;
   }catch{return 0;}
+ }
+ releaseMemory(){
+  const now=this.now();
+  if(!this.job&&((this.lastFrameAt!==undefined&&now-this.lastFrameAt>=AMBIENT_IDLE_CLEANUP_MS)||(!this.settings.screenChat))){
+   this.lastFrame=null;this.lastSignature=null;
+  }
+  if(Array.isArray(this.recentCues)&&this.recentCues.length>4)this.recentCues.length=4;
+ }
+ async cleanupOldCache({now=this.now(),maxAgeMs=SCREEN_CACHE_CLEAN_INTERVAL_MS,force=false}={}){
+  this.releaseMemory();
+  const fs=require("node:fs"),path=require("node:path");
+  const stampFile=this.dataDir?path.join(this.dataDir,"screen-cache-clean.json"):null;
+  let lastCleanedAt=0;
+  if(stampFile){
+   try{lastCleanedAt=Number(JSON.parse(fs.readFileSync(stampFile,"utf8")).lastCleanedAt)||0;}catch{}
+  }
+  if(!force&&lastCleanedAt>0&&now-lastCleanedAt<SCREEN_CACHE_CLEAN_INTERVAL_MS){
+   return {skipped:true,removed:0,lastCleanedAt};
+  }
+  let removed=0,kept=0;
+  try{
+   const memory=await this.memory(),opts={dataDir:this.dataDir};
+   const entries=memory.listJournalEntries("gemini","local-user",opts).filter(entry=>(entry.tags||[]).includes("screen-chat"));
+   for(const entry of entries){
+    if(entry.pinned){kept++;continue;}
+    const ts=parseEntryTimestamp(entry);
+    if(ts!==null&&now-ts>=maxAgeMs){
+     if(memory.deleteJournalEntry("gemini","local-user",entry.id,opts))removed++;
+    }else kept++;
+   }
+   this.lastFrame=null;this.lastSignature=null;this.recentCues=[];
+   if(stampFile){
+    fs.mkdirSync(path.dirname(stampFile),{recursive:true});
+    fs.writeFileSync(stampFile,JSON.stringify({lastCleanedAt:now,removed,kept})+"\n");
+   }
+   if(kept!==this.state.memoryCount)this.publish(this.state.status,{memoryCount:kept});
+  }catch{}
+  return {skipped:false,removed,kept,cleanedAt:now};
  }
  async run(reply="",options={}){
   const cleanReply=typeof reply==="string"?reply.trim().slice(0,160):"";
@@ -288,4 +343,4 @@ class ScreenChat {
  dismiss(){clearTimeout(this.activityTimer);this.lastDismissAt=this.now();if(this.settings.screenChat)this.publish("waiting",{turn:null,error:""});}
  stop(){clearTimeout(this.timer);clearTimeout(this.activityTimer);this.job?.abort();this.settings={};}
 }
-module.exports={ScreenChat,MOOD_CUES,QUICK_REPLIES,TONE_PROFILES,parseResponse};
+module.exports={ScreenChat,MOOD_CUES,QUICK_REPLIES,TONE_PROFILES,parseResponse,SCREEN_CACHE_CLEAN_INTERVAL_MS,parseEntryTimestamp};

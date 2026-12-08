@@ -2,7 +2,7 @@ const {app,desktopCapturer,BrowserWindow,screen,Tray,Menu,ipcMain,nativeImage,gl
 const path=require("node:path"),os=require("node:os");
 const {SettingsManager}=require("../domain/settings.cjs"),{UsageLedger}=require("../domain/ledger.cjs"),{WidgetStateMachine}=require("../domain/state-machine.cjs"),{TranscriptAdapter}=require("../adapters/transcript-adapter.cjs"),{AudioManager}=require("../domain/audio-manager.cjs");
 const {HostQuotaAdapter}=require("../adapters/host-quota.cjs");
-const {ForegroundMonitor,hostPlacement,characterPlacement,snapToEdges,widgetWidth,widgetHeight}=require("../domain/host-visibility.cjs");
+const {ForegroundMonitor,hostPlacement,characterPlacement,snapToEdges,widgetWidth,widgetHeight,captureDesktopAnchor,desktopPlacement}=require("../domain/host-visibility.cjs");
 const {discover,Cdp}=require("../../../shared/host.cjs");
 const {HostGuard}=require("../../../shared/host-guard.cjs");
 const {askAntigravity,locateCli,purgeScreenCaptures,isScreenSession}=require("../domain/screen-model.cjs");
@@ -19,8 +19,8 @@ else{
  let update=null,updateTimer;
  let quitting=false,recoveryTimer,visualTimer,visualChecking=false,blankFrames=0,visualCheckInterval=15000,lastVisualCheck=0,uptimeCheckTimer,hostGuard;
  const recoveryLog=reason=>{try{require("node:fs").appendFileSync(path.join(dataDir,"recovery.log"),new Date().toISOString()+" "+reason+"\n");}catch{}};
- let panelTab,hostHideTimer,screenshotCleanupTimer;
- let win,tray,panel,drag=null,source={online:false,source:"正在读取本机日志",files:0},saveTimer,displayScale=null,hostArea=null,hostLayout=null,dragTimer=null,facing="right",dockSide="",artShift=0,hostWasOnline=false,offlineTimer;
+ let panelTab,hostHideTimer,screenshotCleanupTimer,memoryCleanupTimer,lastAutoQuotaPopupAt=-Infinity,pendingQuotaPopup=null;
+ let win,tray,panel,drag=null,source={online:false,source:"正在读取本机日志",files:0},saveTimer,displayScale=null,hostArea=null,hostLayout=null,dragTimer=null,facing="right",dockSide="",cornerDock="",artShift=0,hostWasOnline=false,offlineTimer;
  const {initializeDreamSkin}=require("../../../Antigravity-Dream-Skin/src/main/index.cjs");
  const dream=initializeDreamSkin({panel:()=>panel,assistantStickers:()=>settings.get("assistantStickers"),dataDir:process.argv.some(arg=>arg.startsWith("--data-dir="))?path.join(dataDir,"skin"):undefined});
  const foreground=new ForegroundMonitor(),quotaAdapter=new HostQuotaAdapter({persistent:true});
@@ -68,17 +68,37 @@ else{
    return {image:frame.toJPEG(desktop?64:70),signature,source:sourceId};
   }
  });
- const snapshot=()=>{ledger.quotaRemainingPercent=settings.get("manualQuota")===true?settings.get("manualPercent"):null;return{artShift,dockSide,update:settings.get("ignoreGithubUpdates")?null:update,screenChat:screenChat.state,screenConnection,quotaWindows:quotaAdapter.snapshot,facing,state:sm.currentState,persistentState:sm.persistentState,dialogue:dialogue.lines,dialogueReactions:dialogue.reactions,settings:settings.getAll(),displayScale:displayScale||settings.get("scale"),visibility:{supported:process.platform==="win32",foreground:foreground.state.kind,nativeAttached:foreground.state.attached===true,withinHost:!!hostArea},ledger:ledger.getSnapshot(),source,presets:audio.getPresetList()};};
+ const snapshot=()=>{ledger.quotaRemainingPercent=settings.get("manualQuota")===true?settings.get("manualPercent"):null;return{artShift,dockSide,cornerDock,update:settings.get("ignoreGithubUpdates")?null:update,screenChat:screenChat.state,screenConnection,quotaWindows:quotaAdapter.snapshot,facing,state:sm.currentState,persistentState:sm.persistentState,dialogue:dialogue.lines,dialogueReactions:dialogue.reactions,settings:settings.getAll(),displayScale:displayScale||settings.get("scale"),visibility:{supported:process.platform==="win32",foreground:foreground.state.kind,nativeAttached:foreground.state.attached===true,withinHost:!!hostArea},ledger:ledger.getSnapshot(),source,presets:audio.getPresetList()};};
  const send=(channel,data)=>{for(const w of [win,panel])if(w&&!w.isDestroyed())w.webContents.send(channel,data);};
  const publish=()=>send("widget:snapshot",snapshot());
  function syncQuotaState(){if(["idle","warning"].includes(sm.persistentState))sm.setPersistentState((settings.get("manualQuota")?[settings.get("manualPercent"),settings.get("manualWeeklyPercent")]:[quotaAdapter.snapshot.fiveHour,quotaAdapter.snapshot.weekly]).some(v=>typeof v==="number"&&v<=20)?"warning":"idle");}
  function bounds(size=settings.get("scale")){return{width:widgetWidth(size),height:widgetHeight(size)};}
+ function desktopArea(){
+  const x=settings.get("x"),y=settings.get("y");
+  const point=Number.isFinite(x)&&Number.isFinite(y)?{x,y}:{x:screen.getPrimaryDisplay().workArea.x,y:screen.getPrimaryDisplay().workArea.y};
+  return screen.getDisplayNearestPoint(point).workArea;
+ }
  function safePosition(x,y,w,h){const area=screen.getDisplayNearestPoint({x:Number.isFinite(x)?x:screen.getPrimaryDisplay().workArea.x,y:Number.isFinite(y)?y:0}).workArea;return{x:Math.round(Number.isFinite(x)?Math.max(area.x,Math.min(area.x+area.width-w,x)):area.x+area.width-w-18),y:Math.round(Number.isFinite(y)?Math.max(area.y,Math.min(area.y+area.height-h,y)):area.y+area.height-h-18)};}
+ function applyDesktopPlacement(save=false){
+  const area=desktopArea(),placement=desktopPlacement(area,settings.getAll());
+  artShift=placement.artShift;dockSide=placement.dockSide;facing=placement.facing;
+  cornerDock=dockSide&&Math.abs(placement.bounds.y+placement.bounds.height-area.y-area.height)<=4?dockSide:"";
+  if(win&&!win.isDestroyed()){
+   const old=win.getBounds();
+   if(Object.keys(placement.bounds).some(k=>Math.abs(old[k]-placement.bounds[k])>1))win.setBounds(placement.bounds);
+  }
+  if(save){
+   const size=settings.get("scale");
+   settings.update(captureDesktopAnchor(area,size,placement.visualX,placement.bounds.y,placement.bounds.height).patch);
+  }
+  return placement;
+ }
  function cancelHostHide(){clearTimeout(hostHideTimer);hostHideTimer=null;}
  function syncVisibility(){
   if(!win||win.isDestroyed())return;
   if(!settings.get("hostWindowOnly")){
    cancelHostHide();hostArea=null;hostLayout=null;displayScale=settings.get("scale");
+   applyDesktopPlacement(false);
    if(!win.isVisible())win.showInactive();
    return;
   }
@@ -107,6 +127,7 @@ else{
   // Host is available - show widget and update position
   hostArea=state.bounds;displayScale=placement.scale;artShift=placement.artShift;
   dockSide=Math.abs(placement.visualX-hostArea.x)<2?"left":Math.abs(placement.visualX+displayScale-hostArea.x-hostArea.width)<2?"right":"";
+  cornerDock=dockSide&&Math.abs(placement.bounds.y+placement.bounds.height-hostArea.y-hostArea.height)<=4?dockSide:"";
   facing=placement.visualX+displayScale/2<hostArea.x+hostArea.width/2?"left":"right";
   const nextLayout=JSON.stringify([state.hostId,state.restoreGeneration,displayScale,hostArea.width,hostArea.height,settings.get("hostOffsetX"),settings.get("hostOffsetY"),settings.get("hostDock")]);
   const nativeTranslation=state.nativeFollowing&&previousArea&&hostLayout===nextLayout;
@@ -127,9 +148,9 @@ else{
   win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});
  }
  function apply(partial){
-  const allowed=["scale","alwaysOnTop","reducedMotion","sound","volume","soundSet","bubbleOn","turnCostOn","turnCostDurationMs","clickThrough","snap","bubblePage","manualQuota","manualPercent","manualWeeklyPercent","hostWindowOnly","easterEggs","assistantStickers","ignoreGithubUpdates","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
+  const allowed=["scale","alwaysOnTop","reducedMotion","breathing","cornerPeek","sound","volume","soundSet","bubbleOn","turnCostOn","turnCostDurationMs","clickThrough","snap","bubblePage","manualQuota","manualPercent","manualWeeklyPercent","hostWindowOnly","easterEggs","assistantStickers","ignoreGithubUpdates","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
   const oldScale=settings.get("scale"),oldHostOnly=settings.get("hostWindowOnly"),oldIgnoreUpdates=settings.get("ignoreGithubUpdates");
-  if(!oldHostOnly&&partial?.hostWindowOnly===true&&win){const pos=win.getBounds();settings.update({x:pos.x,y:pos.y});}
+  if(!oldHostOnly&&partial?.hostWindowOnly===true&&win){const old=win.getBounds(),size=displayScale||settings.get("scale"),area=desktopArea(),visualX=old.x+(old.width-size)/2+artShift;settings.update(captureDesktopAnchor(area,size,visualX,old.y,old.height).patch);}
   const changes=Object.fromEntries(Object.entries(partial||{}).filter(([key])=>allowed.includes(key)));
   settings.update(changes);
   if("assistantStickers" in changes)void dream.refresh();
@@ -140,7 +161,7 @@ else{
   }
   syncQuotaState();
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());else foreground.stop();
-  if(win){if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly)){const old=win.getBounds(),dim=bounds();const pos=oldHostOnly?safePosition(settings.get("x"),settings.get("y"),dim.width,dim.height):safePosition(old.x+old.width-dim.width,old.y+old.height-dim.height,dim.width,dim.height);win.setBounds({...pos,...dim});}win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});syncVisibility();}
+  if(win){if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly))applyDesktopPlacement(settings.get("scale")!==oldScale&&!oldHostOnly);win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));win.setIgnoreMouseEvents(settings.get("clickThrough"),{forward:true});syncVisibility();if(partial?.cornerPeek===true&&!cornerDock)dock(facing==="left"?"left":"right");}
   audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));publish();updateMenu();return snapshot();
  }
  function openSettings(tab="widget"){
@@ -157,7 +178,7 @@ else{
   }
   panel.show();panel.focus();
  }
- function reset(){if(settings.get("hostWindowOnly")){settings.update({hostOffsetX:18,hostOffsetY:18,hostDock:""});syncVisibility();publish();return;}const dim=bounds(),pos=safePosition(null,null,dim.width,dim.height);win.setBounds({...pos,...dim});settings.update(pos);show();}
+ function reset(){if(settings.get("hostWindowOnly")){settings.update({hostOffsetX:18,hostOffsetY:18,hostDock:""});syncVisibility();publish();return;}const dim=bounds(),size=settings.get("scale"),area=screen.getPrimaryDisplay().workArea;settings.update(captureDesktopAnchor(area,size,area.x+area.width-size-18,area.y+area.height-dim.height-18,dim.height).patch);applyDesktopPlacement(false);publish();show();}
  function recall(){show();if(settings.get("hostWindowOnly")&&!win.isVisible())openSettings();}
  const suiteLauncher=path.resolve(__dirname,"../../../tools/local-integration/AntigravitySuite.exe");
  function launchSuite(){
@@ -172,13 +193,15 @@ else{
   {label:"画面陪伴互动",type:"checkbox",checked:settings.get("screenChat"),click:()=>apply({screenChat:!settings.get("screenChat")})},
   {label:"读屏换新话题",enabled:settings.get("screenChat"),click:()=>screenChat.resetSession("manual")},
   {label:"显示气泡",type:"checkbox",checked:settings.get("bubbleOn"),click:()=>apply({bubbleOn:!settings.get("bubbleOn")})},
+  {label:"启用呼吸动效",type:"checkbox",checked:settings.get("breathing"),click:()=>apply({breathing:!settings.get("breathing")})},
+  {label:"底角吸附只露头部",type:"checkbox",checked:settings.get("cornerPeek"),click:()=>apply({cornerPeek:!settings.get("cornerPeek")})},
   {label:"桌面模式始终置顶",type:"checkbox",enabled:!settings.get("hostWindowOnly"),checked:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),click:()=>apply({alwaysOnTop:!settings.get("alwaysOnTop")})},
   {label:"鼠标穿透 · Ctrl+Alt+Shift+G 恢复",type:"checkbox",checked:settings.get("clickThrough"),click:()=>apply({clickThrough:!settings.get("clickThrough")})},
   {label:"停靠左下角",click:()=>dock("left")},{label:"停靠右下角",click:()=>dock("right")},{label:"重置位置",click:reset},{type:"separator"},{label:"退出喵言喵语",click:()=>app.quit()}]));
  }
  function createWindow(){
-  const dim=bounds(),pos=safePosition(settings.get("x"),settings.get("y"),dim.width,dim.height);
-  win=new BrowserWindow({...dim,...pos,frame:false,transparent:true,hasShadow:false,resizable:false,skipTaskbar:true,alwaysOnTop:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),show:false,
+  const placement=applyDesktopPlacement(false);
+  win=new BrowserWindow({...placement.bounds,frame:false,transparent:true,hasShadow:false,resizable:false,skipTaskbar:true,alwaysOnTop:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),show:false,
    webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
   win.loadFile(path.join(__dirname,"../renderer/index.html"));win.once("ready-to-show",show);win.on("closed",()=>{foreground.stop();win=null;if(!quitting)setTimeout(show,250);});
   win.webContents.setWindowOpenHandler(()=>({action:"deny"}));win.webContents.on("will-navigate",e=>e.preventDefault());
@@ -259,15 +282,15 @@ else{
   if(!drag.moved){drag.moved=true;sm.handleDragStart();}
   const a=hostArea||screen.getDisplayNearestPoint(p).workArea,size=displayScale||settings.get("scale");
   const placement=characterPlacement(a,size,drag.bounds,drag.visualX+dx,drag.bounds.y+dy);
-  win.setBounds(placement.bounds);artShift=placement.artShift;dockSide="";
+  win.setBounds(placement.bounds);artShift=placement.artShift;dockSide="";cornerDock="";
   facing=placement.visualX+size/2<a.x+a.width/2?"left":"right";publish();
  }
  function dock(side){
   if(!win)return;if(settings.get("hostWindowOnly"))syncVisibility();
   const size=displayScale||settings.get("scale"),b={...win.getBounds(),...bounds(size)},a=hostArea||screen.getDisplayMatching(b).workArea;
   const placement=characterPlacement(a,size,b,side==="left"?a.x:a.x+a.width-size,a.y+a.height-b.height);
-  win.setBounds(placement.bounds);artShift=placement.artShift;dockSide=side;facing=side;
-  if(hostArea)settings.update({hostOffsetX:side==="left"?a.width-size:0,hostOffsetY:0,hostDock:side});else settings.update({x:placement.bounds.x,y:placement.bounds.y});publish();
+  win.setBounds(placement.bounds);artShift=placement.artShift;dockSide=side;cornerDock=side;facing=side;
+  if(hostArea)settings.update({hostOffsetX:side==="left"?a.width-size:0,hostOffsetY:0,hostDock:side});else settings.update(captureDesktopAnchor(a,size,placement.visualX,placement.bounds.y,b.height).patch);publish();
  }
  ipcMain.handle("widget:pointer",(e,payload)=>{
   const action=typeof payload==="string"?payload:payload?.action,raw=payload?.point,point=raw&&Number.isFinite(raw.x)&&Number.isFinite(raw.y)&&Math.abs(raw.x)<100000&&Math.abs(raw.y)<100000?{x:raw.x,y:raw.y}:null;
@@ -281,8 +304,9 @@ else{
     if(settings.get("snap"))({visualX,y}=snapToEdges(area,size,old.height,visualX,y));
     const placement=characterPlacement(area,size,old,visualX,y);win.setBounds(placement.bounds);artShift=placement.artShift;
     dockSide=Math.abs(visualX-area.x)<2?"left":Math.abs(visualX+size-area.x-area.width)<2?"right":"";
+    cornerDock=dockSide&&Math.abs(placement.bounds.y+placement.bounds.height-area.y-area.height)<=4?dockSide:"";
     facing=visualX+size/2<area.x+area.width/2?"left":"right";
-    if(hostArea)settings.update({hostDock:dockSide,hostOffsetX:Math.max(0,hostArea.x+hostArea.width-placement.visualX-size),hostOffsetY:Math.max(0,hostArea.y+hostArea.height-placement.bounds.y-old.height)});else settings.update({x:placement.bounds.x,y:placement.bounds.y});
+    if(hostArea)settings.update({hostDock:dockSide,hostOffsetX:Math.max(0,hostArea.x+hostArea.width-placement.visualX-size),hostOffsetY:Math.max(0,hostArea.y+hostArea.height-placement.bounds.y-old.height)});else settings.update(captureDesktopAnchor(area,size,placement.visualX,placement.bounds.y,old.height).patch);
    }sm.handlePointerUp();return{moved};
   }else if(action==="pet")sm.handlePetting();
   return{moved:!!drag?.moved};
@@ -290,19 +314,46 @@ else{
  ipcMain.on("widget:hit",(e,interactive)=>{if(trusted(e)&&win&&!drag)win.setIgnoreMouseEvents(settings.get("clickThrough")||interactive!==true,{forward:true});});
  ipcMain.handle("widget:audio",(e,type)=>trusted(e)&&["press","release"].includes(type)?audio.getAudioFile(type):null);
  quotaAdapter.on("refreshing",publish);
- quotaAdapter.on("change",()=>{syncQuotaState();publish();});
+ quotaAdapter.on("change",()=>{
+  syncQuotaState();
+  if(pendingQuotaPopup){
+   const pending=pendingQuotaPopup;pendingQuotaPopup=null;clearTimeout(pending.timer);
+   const dropped=(typeof pending.prevFive==="number"&&typeof quotaAdapter.snapshot.fiveHour==="number"&&quotaAdapter.snapshot.fiveHour<pending.prevFive-0.01)||(typeof pending.prevWeek==="number"&&typeof quotaAdapter.snapshot.weekly==="number"&&quotaAdapter.snapshot.weekly<pending.prevWeek-0.01);
+   if(!quitting&&settings.get("bubbleOn")&&win&&!win.isDestroyed()&&win.isVisible()&&(dropped||pending.consumed)&&Date.now()-lastAutoQuotaPopupAt>=120000){
+    lastAutoQuotaPopupAt=Date.now();
+    send("widget:quota-popup",{reason:dropped?"quota-dropped":"step-consumed"});
+   }
+  }
+  publish();
+ });
  sm.subscribe(publish);
  foreground.on("change",()=>{if(syncVisibility()!==false)publish();});
  adapter.on("turnDone",step=>{
+  const hadRunning=running.has(step.sessionId+":"+step.step_index);
   const recorded=ledger.recordStep(step);
   running.delete(step.sessionId+":"+step.step_index);
+  const isScreen=isScreenSession(step.sessionId);
   if(!step.historical){
    consecutiveErrors=0;lastStepEvent="done";lastStepAt=Date.now();
    sm.setPersistentState(running.size?"thinking":"idle");syncQuotaState();
    if(running.size===0)screenChat.notifyActivity("step-settled");
+   const consumed=!isScreen&&!recorded?.updated&&(hadRunning||(recorded?.tokens?.total??0)>0||(recorded?.tokens?.output??0)>0||(recorded?.tokens?.input??0)>0);
+   if(consumed&&settings.get("bubbleOn")&&!settings.get("manualQuota")&&win&&!win.isDestroyed()&&win.isVisible()&&Date.now()-lastAutoQuotaPopupAt>=120000&&!pendingQuotaPopup){
+    const prevFive=quotaAdapter.snapshot.fiveHour,prevWeek=quotaAdapter.snapshot.weekly;
+    const timer=setTimeout(()=>{
+     if(!pendingQuotaPopup)return;
+     pendingQuotaPopup=null;
+     if(!quitting&&settings.get("bubbleOn")&&win&&!win.isDestroyed()&&win.isVisible()&&Date.now()-lastAutoQuotaPopupAt>=120000){
+      lastAutoQuotaPopupAt=Date.now();
+      send("widget:quota-popup",{reason:"step-consumed"});
+     }
+    },1800);
+    timer.unref?.();
+    pendingQuotaPopup={prevFive,prevWeek,consumed:true,timer};
+   }
    if(!recorded?.updated)setTimeout(()=>{if(!quitting)void quotaAdapter.openNativeQuota().catch(()=>{});},350).unref?.();
   }
-  if(recorded){clearTimeout(saveTimer);saveTimer=setTimeout(()=>ledger.save(),1000);if(!step.historical&&!recorded.updated){sm.handleTurnSuccess();send("widget:step",{...recorded,silent:isScreenSession(step.sessionId)});}}
+  if(recorded){clearTimeout(saveTimer);saveTimer=setTimeout(()=>ledger.save(),1000);if(!step.historical&&!recorded.updated){sm.handleTurnSuccess();send("widget:step",{...recorded,silent:isScreen});}}
  });
  adapter.on("turnRunning",s=>{if(!s.historical){lastStepEvent="running";lastStepAt=Date.now();running.add(s.sessionId+":"+s.stepIndex);sm.setPersistentState("thinking");}});
  adapter.on("turnError",s=>{running.delete(s.sessionId+":"+s.stepIndex);if(!s.historical){consecutiveErrors++;lastStepEvent="error";lastStepAt=Date.now();sm.setPersistentState("error");if(consecutiveErrors>=2)screenChat.notifyActivity("error-streak");}});
@@ -332,6 +383,9 @@ else{
   setTimeout(()=>{
    if(!process.argv.some(arg=>arg.startsWith("--data-dir=")))void require("../domain/install-host-addons.cjs").installHostAddons().catch(error=>console.warn("Antigravity 扩展安装失败：",error.message));
    void purgeScreenCaptures();screenshotCleanupTimer=setInterval(purgeScreenCaptures,10*60*1000);
+   const runMemoryCleanup=()=>void screenChat.cleanupOldCache().then(res=>{if(res&&!res.skipped){try{void win?.webContents?.session?.clearCache?.();}catch{}}}).catch(()=>{});
+   setTimeout(()=>{if(!quitting)runMemoryCleanup();},1500).unref?.();
+   memoryCleanupTimer=setInterval(runMemoryCleanup,60*60*1000);memoryCleanupTimer.unref?.();
    void screenChat.refreshMemoryStats();
    // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
    if(process.platform==="win32")hostGuard=new HostGuard({onEvent:status=>{if(status.state==="connected"||status.state==="connecting")void dream.wake(12000);if(status.state!=="connected")recoveryLog("host-connection "+status.state+" "+status.message);}}).start();
@@ -367,10 +421,12 @@ else{
    }
   };
   powerMonitor.on("resume",resume);powerMonitor.on("unlock-screen",resume);
-  screen.on("display-removed",reset);
-  screen.on("display-metrics-changed",()=>{if(settings.get("hostWindowOnly")){syncVisibility();publish();}});
+  const syncDisplay=()=>{if(settings.get("hostWindowOnly")){syncVisibility();publish();}else if(!drag){applyDesktopPlacement(false);publish();}};
+  screen.on("display-added",syncDisplay);
+  screen.on("display-removed",syncDisplay);
+  screen.on("display-metrics-changed",syncDisplay);
  });
- app.on("before-quit",event=>{if(event.defaultPrevented)return;quitting=true;cancelHostHide();clearInterval(screenshotCleanupTimer);screenChat.stop();clearInterval(updateTimer);clearInterval(visualTimer);clearInterval(uptimeCheckTimer);clearInterval(recoveryTimer);clearInterval(dragTimer);hostGuard?.stop();foreground.stop();adapter.stop();quotaAdapter.stop();sm.destroy();clearTimeout(saveTimer);ledger.save();globalShortcut.unregisterAll();tray?.destroy();});
+ app.on("before-quit",event=>{if(event.defaultPrevented)return;quitting=true;cancelHostHide();clearTimeout(pendingQuotaPopup?.timer);pendingQuotaPopup=null;clearInterval(screenshotCleanupTimer);clearInterval(memoryCleanupTimer);screenChat.stop();clearInterval(updateTimer);clearInterval(visualTimer);clearInterval(uptimeCheckTimer);clearInterval(recoveryTimer);clearInterval(dragTimer);hostGuard?.stop();foreground.stop();adapter.stop();quotaAdapter.stop();sm.destroy();clearTimeout(saveTimer);ledger.save();globalShortcut.unregisterAll();tray?.destroy();});
  app.on("window-all-closed",()=>{if(!tray)app.quit();});
 }
 

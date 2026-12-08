@@ -16,11 +16,8 @@ internal static class SetupProgram {
   if(root.Length<12||root==Path.GetPathRoot(root)||String.Equals(root,Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),StringComparison.OrdinalIgnoreCase))throw new Exception("请选择独立的插件安装文件夹。");
   string marker=Path.Combine(root,".starsuite-install");
   if(Directory.Exists(root)&&Directory.GetFileSystemEntries(root).Length>0&&(!File.Exists(marker)||File.ReadAllText(marker).Trim()!=StartupSettings.Kind))throw new Exception("此目录已有其他文件，请选择空文件夹或本插件原安装目录。");
-  string existing=Path.Combine(root,StartupSettings.AppExe);
-  if(File.Exists(existing)){
-   using(var p=Process.Start(new ProcessStartInfo(existing,"--quit"){UseShellExecute=false,CreateNoWindow=true}))p.WaitForExit(5000);
-   Thread.Sleep(2500);
-  }
+  if(!sandbox&&StartupSettings.Kind=="Widget")StartupSettings.MigrateLegacySkin();
+  StartupSettings.StopInstalledApps(root,StartupSettings.AppExe);
   Directory.CreateDirectory(root);
   using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip"))using(var zip=new ZipArchive(stream,ZipArchiveMode.Read)){
    int count=0;foreach(var entry in zip.Entries){
@@ -37,7 +34,7 @@ internal static class SetupProgram {
   if(sandbox)return;
   StartupSettings.Shortcuts(true);StartupSettings.SetFlags(auto,link);
   using(var r=Registry.CurrentUser.CreateSubKey(StartupSettings.UninstallKey)){
-   r.SetValue("DisplayName",StartupSettings.Title);r.SetValue("DisplayVersion","0.2.13");r.SetValue("Publisher","Antigravity Star Suite community");r.SetValue("InstallLocation",root);r.SetValue("DisplayIcon",Path.Combine(root,StartupSettings.AppExe));r.SetValue("UninstallString",StartupSettings.Quote(Path.Combine(root,"StartupSettings.exe"))+" --uninstall");r.SetValue("NoModify",1);r.SetValue("NoRepair",1);
+   r.SetValue("DisplayName",StartupSettings.Title);r.SetValue("DisplayVersion",StartupSettings.BuildVersion());r.SetValue("Publisher","Antigravity Star Suite community");r.SetValue("InstallLocation",root);r.SetValue("DisplayIcon",Path.Combine(root,StartupSettings.AppExe));r.SetValue("UninstallString",StartupSettings.Quote(Path.Combine(root,"StartupSettings.exe"))+" --uninstall");r.SetValue("NoModify",1);r.SetValue("NoRepair",1);
   }
   if(auto||link)Process.Start(new ProcessStartInfo(Path.Combine(root,"StartupSettings.exe"),"--watch"){UseShellExecute=false,CreateNoWindow=true});
  }
@@ -48,7 +45,7 @@ internal static class SetupProgram {
     var root=Path.GetFullPath(args[1]);
     var marker=Path.Combine(root,".starsuite-install");
     if(!File.Exists(marker)||File.ReadAllText(marker).Trim()!=StartupSettings.Kind)throw new Exception("找不到已有安装。");
-    Install(root,StartupSettings.Flag("AutoStart"),StartupSettings.Flag("HostLink"),false,x=>{});
+    Install(root,StartupSettings.InheritedFlag("AutoStart"),StartupSettings.InheritedFlag("HostLink"),false,x=>{});
     Process.Start(new ProcessStartInfo(Path.Combine(root,StartupSettings.AppExe),"--background"){UseShellExecute=true});
    }catch(Exception e){MessageBox.Show("更新失败："+e.Message,StartupSettings.Title);Environment.ExitCode=1;}
    return;
@@ -58,10 +55,11 @@ internal static class SetupProgram {
   }
   var form=new Form{Text=StartupSettings.Title+" · 安装",Width=620,Height=410,StartPosition=FormStartPosition.CenterScreen,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false};
   var intro=new Label{Text="独立安装，内含运行环境，无需安装 Node.js。仅安装到当前用户。",Left=24,Top=20,Width=560,Height=30};
-  var location=new TextBox{Text=DefaultRoot,Left=24,Top=62,Width=450};
+  var existingRoot=StartupSettings.ExistingInstallPath();
+  var location=new TextBox{Text=existingRoot??DefaultRoot,Left=24,Top=62,Width=450};
   var browse=new Button{Text="选择目录",Left=484,Top=59,Width=95};browse.Click+=(s,e)=>{using(var picker=new FolderBrowserDialog{Description="选择插件的独立安装目录",SelectedPath=location.Text})if(picker.ShowDialog()==DialogResult.OK)location.Text=picker.SelectedPath;};
-  var auto=new CheckBox{Text="开机登录后自动启动（可选）",Left=24,Top=108,Width=560,Checked=StartupSettings.Flag("AutoStart")};
-  var link=new CheckBox{Text="打开 Antigravity 时联动启动（可选，后台检测）",Left=24,Top=144,Width=565,Checked=StartupSettings.Flag("HostLink")};
+  var auto=new CheckBox{Text="开机登录后自动启动（可选）",Left=24,Top=108,Width=560,Checked=StartupSettings.InheritedFlag("AutoStart")};
+  var link=new CheckBox{Text="打开 Antigravity 时联动启动（可选，后台检测）",Left=24,Top=144,Width=565,Checked=StartupSettings.InheritedFlag("HostLink")};
   var connect=new CheckBox{Text="安装后自动配置 Antigravity 连接（推荐，仅限本机）",Left=24,Top=180,Width=565,Checked=true};
   var notice=new Label{Text="首次连接可能需要保存任务后正常重启宿主一次。\n连接会备份并配置启动快捷方式，之后可一键恢复。",Left=24,Top=220,Width=560,Height=50};
   var progress=new ProgressBar{Left=24,Top=278,Width=555,Height=20};

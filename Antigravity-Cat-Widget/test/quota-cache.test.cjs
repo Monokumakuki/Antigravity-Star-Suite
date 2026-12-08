@@ -104,3 +104,49 @@ test('persistent quota adapter reuses connection for fast manual refreshes, queu
  assert.equal(first.fiveHour,50);assert.equal(second.fiveHour,50);
  assert.equal(domScans,1);assert.equal(rpcCalls,2);
 });
+
+test('quota queries parse reset timestamps including protobuf BigInt seconds and clear on host change', async () => {
+ const vm = require('node:vm'), { readHostQuota, queryHostQuota } = require('../src/adapters/host-quota.cjs');
+ const fiveSec = 1796708032n, weekSec = '1797165004';
+ const ctx = {
+  document: {
+   querySelectorAll: () => [{
+    __reactFiber$1: {
+     memoizedProps: {
+      value: {
+       core: {
+        cloudCodeService: {
+         retrieveUserQuotaSummary: async () => ({
+          groups: [{
+           displayName: 'Gemini Models',
+           buckets: [
+            { bucketId: 'gemini-5h', remaining: { case: 'remainingFraction', value: 0.48 }, resetTime: { seconds: fiveSec, nanos: 0 } },
+            { bucketId: 'gemini-weekly', remaining: { case: 'remainingFraction', value: 0.65 }, resetTime: { seconds: weekSec, nanos: 0 } },
+           ],
+          }],
+         }),
+        },
+       },
+      },
+     },
+    },
+   }],
+  },
+ };
+ const rpcOut = await vm.runInNewContext('(' + queryHostQuota.toString() + ')(()=>({}))', ctx);
+ assert.equal(rpcOut.fiveHourResetAt, 1796708032000);
+ assert.equal(rpcOut.weeklyResetAt, 1797165004000);
+
+ const cacheOut = vm.runInNewContext('(' + readHostQuota.toString() + ')()', {
+  nY: [{
+   displayName: 'Gemini Models',
+   buckets: [
+    { bucketId: 'gemini-5h', remaining: { case: 'remainingFraction', value: 0.5 }, resetTime: '2026-12-08T10:00:00Z' },
+    { bucketId: 'gemini-weekly', remaining: { case: 'remainingFraction', value: 0.8 }, resetTime: { seconds: 1797165004 } },
+   ],
+  }],
+  mFb: 2000,
+ });
+ assert.equal(cacheOut.fiveHourResetAt, Date.parse('2026-12-08T10:00:00Z'));
+ assert.equal(cacheOut.weeklyResetAt, 1797165004000);
+});

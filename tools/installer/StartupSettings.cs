@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Diagnostics;
+using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -16,7 +17,73 @@ internal static class StartupSettings {
  static string SettingsKey="Software\\AntigravityStarSuite\\"+Kind;
  static string RunName="AntigravityStarSuite"+Kind;
  public static string Quote(string value){return "\""+value.Replace("\"", "")+"\"";}
- public static bool Flag(string key){using(var r=Registry.CurrentUser.OpenSubKey(SettingsKey))return r!=null&&(int)r.GetValue(key,0)==1;}
+ public static string BuildVersion(){
+  object[] attrs=typeof(StartupSettings).Assembly.GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute),false);
+  if(attrs.Length>0){string v=((AssemblyInformationalVersionAttribute)attrs[0]).InformationalVersion;if(!String.IsNullOrEmpty(v))return v;}
+  return "0.2.21";
+ }
+ static bool KeyFlag(string subKey,string key){using(var r=Registry.CurrentUser.OpenSubKey(subKey))return r!=null&&(int)r.GetValue(key,0)==1;}
+ static bool KeyExists(string subKey){using(var r=Registry.CurrentUser.OpenSubKey(subKey))return r!=null;}
+ public static bool Flag(string key){return KeyFlag(SettingsKey,key);}
+ public static bool InheritedFlag(string key){return InheritedFlag(key,SettingsKey,"Software\\AntigravityStarSuite\\Skin");}
+ public static bool InheritedFlag(string key,string primaryKey,string legacySkinKey){
+  if(KeyFlag(primaryKey,key))return true;
+  if(Kind=="Widget"&&KeyExists(legacySkinKey))return KeyFlag(legacySkinKey,key);
+  return false;
+ }
+ public static string ExistingInstallPath(){
+  foreach(string path in new string[]{SettingsKey,UninstallKey}){
+   using(var r=Registry.CurrentUser.OpenSubKey(path)){
+    if(r==null)continue;
+    string value=r.GetValue(path==SettingsKey?"InstallPath":"InstallLocation") as string;
+    if(!String.IsNullOrEmpty(value)&&Directory.Exists(value)){
+     string marker=Path.Combine(value,".starsuite-install");
+     if(File.Exists(marker)&&File.ReadAllText(marker).Trim()==Kind)return value;
+    }
+   }
+  }
+  return null;
+ }
+ public static void StopInstalledApps(string targetRoot,string appExe){
+  string prefix=Path.GetFullPath(targetRoot).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
+  string appPath=Path.Combine(targetRoot,appExe);
+  if(File.Exists(appPath)){
+   try{using(var p=Process.Start(new ProcessStartInfo(appPath,"--quit"){UseShellExecute=false,CreateNoWindow=true}))if(p!=null)p.WaitForExit(5000);}catch{}
+  }
+  long deadline=DateTime.UtcNow.Ticks+TimeSpan.FromSeconds(5).Ticks;
+  string[] names=new string[]{Path.GetFileNameWithoutExtension(appExe),"StartupSettings"};
+  while(true){
+   bool remaining=false;
+   foreach(string name in names){
+    Process[] list=Process.GetProcessesByName(name);
+    try{
+     foreach(var proc in list){
+      try{
+       if(proc.Id==Process.GetCurrentProcess().Id)continue;
+       string exe=proc.MainModule.FileName;
+       if(!exe.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))continue;
+       if(name=="StartupSettings"){try{proc.Kill();}catch{}}
+       remaining=true;
+      }catch{}
+     }
+    }finally{foreach(var proc in list)proc.Dispose();}
+   }
+   if(!remaining||DateTime.UtcNow.Ticks>=deadline)break;
+   Thread.Sleep(250);
+  }
+ }
+ public static void MigrateLegacySkin(){
+#if !WIDGET
+  return;
+#else
+  string skinKey="Software\\AntigravityStarSuite\\Skin";
+  string skinRoot=null;
+  using(var r=Registry.CurrentUser.OpenSubKey(skinKey))if(r!=null)skinRoot=r.GetValue("InstallPath") as string;
+  if(!String.IsNullOrEmpty(skinRoot)&&Directory.Exists(skinRoot))StopInstalledApps(skinRoot,"DreamSkin.exe");
+  using(var run=Registry.CurrentUser.CreateSubKey(RunKey))run.DeleteValue("AntigravityStarSuiteSkin",false);
+  Registry.CurrentUser.DeleteSubKeyTree(skinKey,false);
+#endif
+ }
  static bool CurrentInstall(){using(var r=Registry.CurrentUser.OpenSubKey(SettingsKey))return r!=null&&String.Equals((string)r.GetValue("InstallPath",""),Root,StringComparison.OrdinalIgnoreCase);}
  public static void SetFlags(bool auto,bool linked){
   using(var r=Registry.CurrentUser.CreateSubKey(SettingsKey)){r.SetValue("AutoStart",auto?1:0);r.SetValue("HostLink",linked?1:0);r.SetValue("InstallPath",Root);}
@@ -79,6 +146,12 @@ internal static class StartupSettings {
     if(!ShouldLaunch(true,false,true,false,false)||ShouldLaunch(false,true,false,true,true)||!ShouldLaunch(false,true,false,true,false)||ShouldLaunch(false,false,true,true,false))Environment.Exit(1);
     SettingsKey+="\\Verification-"+Guid.NewGuid().ToString("N");RunName+="Verification"+Guid.NewGuid().ToString("N");
     try{
+     string legacyKey=SettingsKey+"-LegacySkin-"+Guid.NewGuid().ToString("N");
+     using(var lr=Registry.CurrentUser.CreateSubKey(legacyKey)){lr.SetValue("AutoStart",1);lr.SetValue("HostLink",1);}
+     try{
+      if(Kind=="Widget"&&(!InheritedFlag("AutoStart",SettingsKey,legacyKey)||!InheritedFlag("HostLink",SettingsKey,legacyKey)))throw new Exception("Legacy inherit test failed");
+      SetFlags(false,true);if(Kind=="Widget"&&(InheritedFlag("AutoStart",SettingsKey,legacyKey)!=true||!InheritedFlag("HostLink",SettingsKey,legacyKey)))throw new Exception("Flag inherit merge failed");
+     }finally{Registry.CurrentUser.DeleteSubKeyTree(legacyKey,false);}
      SetFlags(true,false);if(!Flag("AutoStart")||Flag("HostLink"))throw new Exception("Autostart test failed");
      SetFlags(false,true);if(Flag("AutoStart")||!Flag("HostLink"))throw new Exception("Host link test failed");
      SetFlags(false,false);using(var r=Registry.CurrentUser.OpenSubKey(RunKey))if(r.GetValue(RunName)!=null)throw new Exception("Run cleanup failed");

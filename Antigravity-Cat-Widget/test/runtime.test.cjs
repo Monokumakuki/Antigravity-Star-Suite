@@ -110,3 +110,53 @@ test("TranscriptAdapter scanAsync slices work across turns and cleans up on stop
  adapter.stop();
  assert.equal(adapter.timer, null);
 });
+
+test("desktop anchor remembers bottom-right corner across scale changes, monitor shrinks, legacy coordinates, and corrupt backup recovery", () => {
+ const { captureDesktopAnchor, desktopPlacement, widgetWidth, widgetHeight } = require("../src/domain/host-visibility.cjs");
+ const qhd = { x: 0, y: 0, width: 2560, height: 1440 };
+ const fhd = { x: 0, y: 0, width: 1920, height: 1040 };
+ const size = 250, w = widgetWidth(size), h = widgetHeight(size);
+ // Existing legacy coordinates at bottom-right (2120, 863) infer right-dock & bottom alignment
+ const legacy = desktopPlacement(qhd, { x: 2120, y: 863, scale: 250 });
+ assert.equal(legacy.bounds.x, 2120);
+ assert.equal(legacy.bounds.y, 863);
+ assert.equal(legacy.dockSide, "right");
+ assert.equal(legacy.facing, "right");
+ assert.equal(legacy.artShift, (w - size) / 2);
+
+ // Capturing bottom-right anchor stays pinned to bottom-right on taskbar shrink and scale change
+ const anchored = captureDesktopAnchor(qhd, 250, qhd.width - 250, qhd.height - h, h);
+ assert.equal(anchored.patch.desktopDock, "right");
+ assert.equal(anchored.patch.desktopEdgeY, "bottom");
+ assert.equal(anchored.patch.desktopOffsetX, 0);
+ assert.equal(anchored.patch.desktopOffsetY, 0);
+
+ const resized = desktopPlacement(fhd, { ...anchored.patch, scale: 260 });
+ assert.equal(resized.bounds.x, fhd.width - widgetWidth(260));
+ assert.equal(resized.bounds.y, fhd.height - widgetHeight(260));
+ assert.equal(resized.dockSide, "right");
+
+ // Corrupt primary settings file recovers from .bak automatically instead of resetting to defaults
+ const dir = tmp(), file = path.join(dir, "settings.json");
+ const sm1 = new SettingsManager(file);
+ sm1.update({ x: 2120, y: 863, scale: 250, sound: true, ...anchored.patch });
+ sm1.update({ volume: 0.8 }); // writes .bak before overwriting
+ fs.writeFileSync(file, "{corrupt json");
+ const recovered = new SettingsManager(file);
+ assert.equal(recovered.get("x"), 2120);
+ assert.equal(recovered.get("scale"), 250);
+ assert.equal(recovered.get("desktopDock"), "right");
+ assert.equal(recovered.get("sound"), true);
+ assert.equal(recovered.get("breathing"), true);
+ assert.equal(recovered.get("cornerPeek"), false);
+ recovered.update({ breathing: false, cornerPeek: true });
+ const toggled = new SettingsManager(file);
+ assert.equal(toggled.get("breathing"), false);
+ assert.equal(toggled.get("cornerPeek"), true);
+
+ // When both primary and .bak are corrupt, preserve a .corrupt-* snapshot instead of silently discarding
+ fs.writeFileSync(file, "{corrupt json");
+ fs.writeFileSync(file + ".bak", "{corrupt bak");
+ new SettingsManager(file);
+ assert(fs.readdirSync(dir).some(name => name.startsWith("settings.json.corrupt-")));
+});

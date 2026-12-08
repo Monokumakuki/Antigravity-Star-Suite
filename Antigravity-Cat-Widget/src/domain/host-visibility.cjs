@@ -14,6 +14,40 @@ function snapToEdges(area,size,height,visualX,y){
 }
 function widgetWidth(size){return Math.max(420,Math.ceil(size*1.76));}
 function widgetHeight(size){return Math.round(size*1146/1372+340+Math.max(0,(size-220)*.95));}
+function captureDesktopAnchor(area,size,visualX,topY,height){
+ const width=widgetWidth(size);
+ const placed=characterPlacement(area,size,{width,height},visualX,topY);
+ const dock=Math.abs(placed.visualX-area.x)<=2?"left":Math.abs(placed.visualX+size-area.x-area.width)<=2?"right":"";
+ const edgeX=dock||(placed.visualX+size/2>=area.x+area.width/2?"right":"left");
+ const offsetX=edgeX==="right"?Math.max(0,Math.round(area.x+area.width-placed.visualX-size)):Math.max(0,Math.round(placed.visualX-area.x));
+ const edgeY=placed.bounds.y+height/2>=area.y+area.height/2?"bottom":"top";
+ const offsetY=edgeY==="bottom"?Math.max(0,Math.round(area.y+area.height-placed.bounds.y-height)):Math.max(0,Math.round(placed.bounds.y-area.y));
+ return{...placed,dockSide:dock,facing:placed.visualX+size/2<area.x+area.width/2?"left":"right",patch:{x:placed.bounds.x,y:placed.bounds.y,desktopDock:dock,desktopEdgeX:edgeX,desktopEdgeY:edgeY,desktopOffsetX:offsetX,desktopOffsetY:offsetY}};
+}
+function desktopPlacement(area,settings){
+ const size=settings.scale||220,dimensions={width:widgetWidth(size),height:widgetHeight(size)};
+ let visualX=area.x+area.width-size,topY=area.y+area.height-dimensions.height;
+ if(["left","right"].includes(settings.desktopDock)||(["left","right"].includes(settings.desktopEdgeX)&&["top","bottom"].includes(settings.desktopEdgeY))){
+  if(settings.desktopDock==="left")visualX=area.x;
+  else if(settings.desktopDock==="right")visualX=area.x+area.width-size;
+  else if(settings.desktopEdgeX==="right")visualX=area.x+area.width-size-(Number.isFinite(settings.desktopOffsetX)?Math.max(0,settings.desktopOffsetX):0);
+  else visualX=area.x+(Number.isFinite(settings.desktopOffsetX)?Math.max(0,settings.desktopOffsetX):0);
+  if(settings.desktopEdgeY==="bottom")topY=area.y+area.height-dimensions.height-(Number.isFinite(settings.desktopOffsetY)?Math.max(0,settings.desktopOffsetY):0);
+  else topY=area.y+(Number.isFinite(settings.desktopOffsetY)?Math.max(0,settings.desktopOffsetY):0);
+ }else if(Number.isFinite(settings.x)&&Number.isFinite(settings.y)){
+  const gap=(dimensions.width-size)/2;
+  const clampedX=Math.round(Math.max(area.x,Math.min(area.x+area.width-dimensions.width,settings.x)));
+  const clampedY=Math.round(Math.max(area.y,Math.min(area.y+area.height-dimensions.height,settings.y)));
+  if(Math.abs(clampedX-area.x)<=4)visualX=area.x;
+  else if(Math.abs(clampedX+dimensions.width-area.x-area.width)<=4)visualX=area.x+area.width-size;
+  else visualX=clampedX+gap;
+  topY=Math.abs(clampedY+dimensions.height-area.y-area.height)<=4?area.y+area.height-dimensions.height:clampedY;
+ }
+ const placed=characterPlacement(area,size,dimensions,visualX,topY);
+ const dockSide=Math.abs(placed.visualX-area.x)<=2?"left":Math.abs(placed.visualX+size-area.x-area.width)<=2?"right":"";
+ const facing=placed.visualX+size/2<area.x+area.width/2?"left":"right";
+ return{...placed,dockSide,facing};
+}
 function hostPlacement(state,scale,offsetX=18,offsetY=18,dock=""){
  if(!["host","self"].includes(state.kind)||!validBounds(state.bounds))return null;
  const area=state.bounds;
@@ -42,4 +76,4 @@ class ForegroundMonitor extends EventEmitter{
  }
  stop(){const child=this.child;this.child=null;if(child&&!this.bound){child.kill();return;}if(child){child.stdin.end("detach\n");const timer=setTimeout(()=>child.kill(),1000);timer.unref();}this.state={kind:"unknown",bounds:null};}
 }
-module.exports={ForegroundMonitor,hostPlacement,validBounds,characterPlacement,snapToEdges,widgetWidth,widgetHeight};
+module.exports={ForegroundMonitor,hostPlacement,validBounds,characterPlacement,snapToEdges,widgetWidth,widgetHeight,captureDesktopAnchor,desktopPlacement};

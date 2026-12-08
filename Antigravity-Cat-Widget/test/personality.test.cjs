@@ -220,3 +220,48 @@ test('screen chat enforces human-friendly non-jargon prompt, auto-rotates sessio
   assert.equal(chat.state.sessionTurns,0);
  }finally{chat.stop();fs.rmSync(dataDir,{recursive:true,force:true});}
 });
+
+test('Personality.ambientCue shows idle expressions and ScreenChat 2-day cleanup prunes expired records cleanly', async () => {
+ let clock = 1000;
+ const p = new Personality({ idle: ['喵~'] }, () => 0.1, () => clock);
+ assert.equal(p.ambientCue({ enabled: true, hidden: false, busy: false, state: 'idle' }), null);
+ clock += 18000;
+ const cue1 = p.ambientCue({ enabled: true, hidden: false, busy: false, state: 'idle' });
+ assert.equal(cue1, 'sweat');
+ assert.equal(p.ambientCue({ enabled: true, hidden: false, busy: false, state: 'idle' }), null);
+ clock += 42000;
+ const cue2 = p.ambientCue({ enabled: true, hidden: false, busy: false, state: 'idle' });
+ assert(cue2 && cue2 !== 'sweat');
+ assert.equal(p.ambientCue({ enabled: true, hidden: false, busy: false, state: 'thinking' }), null);
+
+ const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+ const { ScreenChat, SCREEN_CACHE_CLEAN_INTERVAL_MS } = require('../src/domain/screen-chat.cjs');
+ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'star-prune-'));
+ let nowMs = Date.UTC(2026, 11, 8, 12, 0, 0);
+ const chat = new ScreenChat({ dataDir, now: () => nowMs, capture: async () => Buffer.from('img'), isAvailable: () => true, onUpdate: () => {}, ask: async () => '[happy] 你好呀' });
+ try {
+  const mem = await chat.memory();
+  mem.addJournalEntry('gemini', 'local-user', { content: '两天前', tags: ['screen-chat'], date: '2026-12-04', now: new Date('2026-12-04T10:00:00Z') }, { dataDir });
+  mem.addJournalEntry('gemini', 'local-user', { content: '置顶长期', tags: ['screen-chat'], pinned: true, date: '2026-12-01', now: new Date('2026-12-01T10:00:00Z') }, { dataDir });
+  mem.addJournalEntry('gemini', 'local-user', { content: '最近一天', tags: ['screen-chat'], date: '2026-12-08', now: new Date('2026-12-08T08:00:00Z') }, { dataDir });
+  chat.lastFrame = 'abc';
+  chat.lastFrameAt = nowMs - 40 * 60 * 1000;
+  chat.lastSignature = { source: 'screen:0', bytes: Buffer.alloc(16) };
+
+  const first = await chat.cleanupOldCache({ now: nowMs });
+  assert.equal(first.skipped, false);
+  assert.equal(first.removed, 1);
+  assert.equal(first.kept, 2);
+  assert.equal(chat.lastFrame, null);
+  assert.equal(chat.lastSignature, null);
+
+  const second = await chat.cleanupOldCache({ now: nowMs + 60 * 60 * 1000 });
+  assert.equal(second.skipped, true);
+  nowMs += SCREEN_CACHE_CLEAN_INTERVAL_MS;
+  const third = await chat.cleanupOldCache({ now: nowMs });
+  assert.equal(third.skipped, false);
+ } finally {
+  chat.stop();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+ }
+});

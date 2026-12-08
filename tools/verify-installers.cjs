@@ -6,18 +6,29 @@ const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
 (async()=>{
  for(const [kind,name,exe] of [['Widget','StarWidget','StarWidget.exe']]){
   const setup=path.join(root,'dist/installers',name+'-Setup-'+version+'-x64.exe'),dir=path.join(testRoot,kind);
+  const profileDir=path.join(testRoot,kind+'-profile');
+  fs.mkdirSync(path.join(profileDir,'skin'),{recursive:true});
+  const seedWidget={x:2120,y:863,scale:250,hostWindowOnly:false,desktopDock:'right',desktopEdgeX:'right',desktopEdgeY:'bottom',desktopOffsetX:0,desktopOffsetY:0,sound:true,volume:0.8};
+  const seedSkin={enabled:true,outputMode:'glass',opacity:100,scrim:14,cardOpacity:10,glassBlur:6,wallpaperId:'h5:carbon-c06'};
+  fs.writeFileSync(path.join(profileDir,'settings.json'),JSON.stringify(seedWidget,null,2));
+  fs.writeFileSync(path.join(profileDir,'skin','settings.json'),JSON.stringify(seedSkin,null,2));
+  execFileSync(setup,['--sandbox-install',dir],{env,timeout:180000});
   execFileSync(setup,['--sandbox-install',dir],{env,timeout:180000});
   assert(fs.existsSync(path.join(dir,exe)));assert.equal(fs.readFileSync(path.join(dir,'.starsuite-install'),'utf8'),kind);
   assert(fs.existsSync(path.join(dir,'LICENSES.chromium.html')));assert(fs.existsSync(path.join(dir,'resources/app/NOTICE.md')));
   assert.equal(fs.existsSync(path.join(dir,'resources/app/Antigravity-Dream-Skin')),true);
   assert.equal(fs.existsSync(path.join(dir,'resources/app/Antigravity-Cat-Widget')),kind==='Widget');
-  assert(!fs.existsSync(path.join(dir,'node_modules')));checks.push(kind+': self-contained extraction in non-ASCII directory; licenses and independent payload');
-  execFileSync(path.join(dir,'StartupSettings.exe'),['--self-test'],{env,timeout:15000});checks.push(kind+': autostart/link flags, shortcut repair idempotence and exact backup restore, user edits preserved, isolated HKCU Run cleanup');
-  const app=await _electron.launch({executablePath:path.join(dir,exe),args:['--data-dir='+path.join(testRoot,kind+'-profile')],env,timeout:30000});
+  assert(!fs.existsSync(path.join(dir,'node_modules')));checks.push(kind+': self-contained upgrade overwrite in non-ASCII directory preserves files; licenses and independent payload');
+  execFileSync(path.join(dir,'StartupSettings.exe'),['--self-test'],{env,timeout:15000});checks.push(kind+': autostart/link flags & legacy Skin inheritance, shortcut repair idempotence and exact backup restore, user edits preserved, isolated HKCU Run cleanup');
+  const app=await _electron.launch({executablePath:path.join(dir,exe),args:['--data-dir='+profileDir],env,timeout:30000});
   try{
    const page=await app.firstWindow();await page.waitForFunction(()=>window.widgetApi||window.dreamApi,{},{timeout:20000});
    const state=await page.evaluate(async()=>window.widgetApi?await window.widgetApi.get():await window.dreamApi.get());assert(state.settings);
-   await page.screenshot({path:path.join(root,'evidence','installer-'+kind+'.png')});checks.push(kind+': installed EXE opens real renderer without Node or source workspace');
+   assert.equal(state.settings.scale,250);assert.equal(state.settings.desktopDock,'right');assert.equal(state.settings.sound,true);
+   const savedSkin=JSON.parse(fs.readFileSync(path.join(profileDir,'skin','settings.json'),'utf8'));
+   assert.equal(savedSkin.opacity,100);assert.equal(savedSkin.cardOpacity,10);assert.equal(savedSkin.outputMode,'glass');assert.equal(savedSkin.wallpaperId,'h5:carbon-c06');
+   checks.push(kind+': upgraded EXE opens real renderer and preserves widget + skin user settings cleanly');
+   await page.screenshot({path:path.join(root,'evidence','installer-'+kind+'.png')});
   }finally{await app.close();}
   const worker=path.join(testRoot,kind+'-uninstall.exe');fs.copyFileSync(path.join(dir,'StartupSettings.exe'),worker);
   execFileSync(worker,['--remove-root',dir],{env,timeout:30000});assert(!fs.existsSync(dir));checks.push(kind+': uninstall worker removes only marked install directory');

@@ -32,6 +32,13 @@ async function purgeScreenCaptures(now=Date.now()){
    await fs.unlink(receipt);
   }catch{}
  }
+ try{
+  for(const entry of await fs.readdir(os.tmpdir(),{withFileTypes:true})){
+   if(!entry.isDirectory()||!entry.name.startsWith("star-screen-chat-"))continue;
+   const dir=path.join(os.tmpdir(),entry.name);
+   try{if(now-(await fs.stat(dir)).mtimeMs>=2*60*60*1000)await fs.rm(dir,{recursive:true,force:true});}catch{}
+  }
+ }catch{}
 }
 async function askAntigravity({text,image,signal,cli=locateCli()}){
  if(!cli)throw Error("未找到官方 Antigravity CLI");
