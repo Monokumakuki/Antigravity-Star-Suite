@@ -96,7 +96,7 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 
 /* Compress only pixels, keeping the pointer capture surface stationary. */
 .agy-face{transform-origin:50% 100%;transition:transform 260ms cubic-bezier(.22,.7,.3,1),scale 180ms cubic-bezier(.2,.8,.3,1.4);scale:1}
-.agy-motion[data-pressed="true"] .agy-face{scale:1.08 .86}
+.agy-motion[data-pressed="true"] .agy-face{scale:1.035 .955}
 #widget{padding-bottom:0}
 
 .widget-tools{z-index:4}
@@ -204,6 +204,58 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 .agy-art .bubble-anchor .agy-bubble{left:0;bottom:0;zoom:var(--bubble-scale,1);width:306px;height:190px;min-height:190px;max-height:190px;padding:14px 60px;display:grid;grid-template-rows:23px minmax(0,1fr) 15px 15px 22px;align-items:center;align-content:normal;gap:3px}
 .agy-art .bubble-anchor .agy-bubble{--agy-anchor:calc(50% + 31.6px + var(--agy-shift,0px)/var(--bubble-scale,1))}
 .agy-art[data-facing="left"] .bubble-anchor .agy-bubble{--agy-anchor:calc(50% + 6.08px + var(--agy-shift,0px)/var(--bubble-scale,1))}
+.agy-art .bubble-anchor #bubble{
+ animation:none;
+ opacity:0;
+ scale:.88;
+ transform:translateY(8px);
+ transform-origin:var(--agy-anchor) bottom;
+ transition:opacity 145ms ease-in,scale 170ms ease-in,transform 170ms ease-in;
+}
+.agy-art .bubble-anchor #bubble[data-open="true"]{
+ opacity:1;
+ scale:1;
+ transform:translateY(0);
+ transition:opacity 175ms ease-out 105ms,scale 215ms cubic-bezier(.2,.77,.3,1.08) 105ms,transform 215ms ease-out 105ms;
+}
+.agy-art #bubble::before,.agy-art #bubble::after{content:none}
+#quota-thought-dots{
+ position:absolute;
+ left:calc(31.6px * var(--bubble-scale,1) + var(--agy-shift,0px));
+ bottom:0;
+ pointer-events:none;
+}
+.agy-art[data-facing="left"] #quota-thought-dots{left:calc(6.08px * var(--bubble-scale,1) + var(--agy-shift,0px))}
+#quota-thought-dots::before,#quota-thought-dots::after{
+ content:"";
+ position:absolute;
+ box-sizing:border-box;
+ border:2px solid #b89af4;
+ border-radius:50%;
+ background:#f3eaff;
+ box-shadow:0 0 9px #c9a4ff80;
+ opacity:0;
+ scale:.35;
+ transition:opacity 85ms ease,scale 100ms ease;
+}
+#quota-thought-dots::before{
+ left:calc(-29px * var(--bubble-scale,1));top:calc(15px * var(--bubble-scale,1));
+ width:calc(11px * var(--bubble-scale,1));height:calc(8px * var(--bubble-scale,1));
+ transition-delay:225ms;
+}
+#quota-thought-dots::after{
+ left:calc(-10px * var(--bubble-scale,1));top:0;
+ width:calc(20px * var(--bubble-scale,1));height:calc(13px * var(--bubble-scale,1));
+ transition-delay:155ms;
+}
+#quota-thought-dots[data-open="true"]::before,#quota-thought-dots[data-open="true"]::after{opacity:1;scale:1;transition-delay:0ms}
+#quota-thought-dots[data-open="true"]::after{transition-delay:45ms}
+.agy-art[data-reduced-motion="true"] .bubble-anchor #bubble,
+.agy-art[data-reduced-motion="true"] #quota-thought-dots::before,
+.agy-art[data-reduced-motion="true"] #quota-thought-dots::after{transition:none}
+@media (prefers-reduced-motion:reduce){
+ .agy-art .bubble-anchor #bubble,#quota-thought-dots::before,#quota-thought-dots::after{transition:none!important}
+}
 .agy-art .agy-bubble__title{grid-row:1;grid-column:1;min-width:0}
 .agy-art .agy-bubble #quota{grid-row:2 / 5;grid-column:1;width:calc(100% - 26.4px);margin:0}
 .agy-art .agy-bubble[data-page="quota"] #title{width:calc(100% - 26.4px)}
@@ -220,6 +272,15 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent
 .agy-art[data-cue="bite"] .agy-expression--bite,.agy-art[data-cue="hiss"] .agy-expression--hiss,.agy-art[data-cue="crying"] .agy-expression--crying,
 .agy-art:is([data-cue="shy"],[data-cue="scroll"],[data-cue="sleepy"],[data-cue="pet"],[data-cue="bounce"]) .agy-expression--blink,
 .agy-art:is([data-cue="price"],[data-cue="praise"],[data-cue="context"],[data-cue="meow"],[data-cue="thinking"],[data-cue="win"],[data-cue="saving"],[data-cue="tuft"]) .agy-expression--proud{opacity:1}
+.agy-art[data-cue="proud"] .agy-expression--proud{opacity:1}
+.agy-art[data-cue][data-cue-leaving]:not([data-reduced-motion="true"]) .agy-face{animation:cue-exit-press 75ms ease-in both}
+.agy-art[data-cue-settling] .agy-face{animation:cue-exit-settle 145ms ease-out both}
+@keyframes cue-exit-press{to{scale:1.025 .96}}
+@keyframes cue-exit-settle{
+ 0%{scale:1.025 .96}
+ 46%{scale:.99 1.025;translate:0 -2px}
+ 100%{scale:1;translate:0 0}
+}
 .line-cue{position:absolute;z-index:3;top:23%;right:12%;color:#f0caff;text-shadow:0 1px 4px #674395;pointer-events:none;font-weight:700;font-size:clamp(12px,5vw,26px)}
 [data-cue="praise"] .line-cue::before{content:"✧"}
 [data-cue="win"] .line-cue::before{content:"✦ ✧"}

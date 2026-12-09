@@ -19,7 +19,7 @@ test("session-scoped dedup, null metrics, local day, restart persistence and no 
 test("append parser handles split UTF8 JSON, RUNNING->DONE same index, bootstrap silent, truncation and new session",()=>{const dir=tmp(),file=path.join(dir,"transcript_full.jsonl"),events=[];const base={step_index:4,source:"MODEL",type:"PLANNER_RESPONSE",status:"RUNNING",created_at:new Date().toISOString()};fs.writeFileSync(file,JSON.stringify(base)+"\n");const a=new TranscriptAdapter({filePath:file});a.on("turnDone",e=>events.push(e));a.scan();assert.equal(events.length,0);const line=JSON.stringify({...base,status:"DONE",input_tokens:12,cache_read_tokens:0,output_tokens:2,content:"此内容不能输出"});fs.appendFileSync(file,line.slice(0,35));a.scan();assert.equal(events.length,0);fs.appendFileSync(file,line.slice(35)+"\n");a.scan();assert.equal(events.length,1);assert.equal(events[0].historical,false);assert.equal(events[0].content,undefined);a.scan();assert.equal(events.length,1);fs.writeFileSync(file,JSON.stringify({...base,status:"DONE",step_index:1,input_tokens:1})+"\n");a.scan();assert.equal(events[1].historical,true);a.stop();});
 test("press is not interrupted by a success bounce; persistent warning restores",()=>{const s=new WidgetStateMachine("warning");s.handlePointerDown();s.handleTurnSuccess();assert.equal(s.currentState,"pressed");s.handlePointerUp();s.clearTransient();assert.equal(s.currentState,"warning");s.destroy();});
 test("completion of an older step does not interrupt ongoing work",()=>{const s=new WidgetStateMachine("thinking");s.handleTurnSuccess();assert.equal(s.currentState,"thinking");assert.equal(s.isTransient,false);s.destroy();});
-test("all four redistributable sound pairs resolve, zero means muted, paths become file URLs",()=>{const a=new AudioManager({enabled:true,volume:0});assert.equal(a.getPresetList().length,4);for(const p of a.getPresetList()){assert(a.setPreset(p.id));for(const k of ["press","release"]){const out=a.getAudioFile(k);assert(fs.existsSync(out.filePath));assert(out.url.startsWith("file:"));assert.equal(out.effectiveVolume,0);}}a.setEnabled(false);assert.equal(a.getAudioFile("press"),null);});
+test("all four public sound pairs resolve, zero means muted, paths become file URLs",()=>{const a=new AudioManager({enabled:true,volume:0});assert.equal(a.getPresetList().length,4);for(const p of a.getPresetList()){assert(a.setPreset(p.id));for(const k of ["press","release"]){const out=a.getAudioFile(k);assert(fs.existsSync(out.filePath));assert(out.url.startsWith("file:"));assert.equal(out.effectiveVolume,0);}}a.setEnabled(false);assert.equal(a.getAudioFile("press"),null);});
 
 test("late numeric metadata fills missing values without double counting or replay notification",()=>{
  const file=path.join(tmp(),"usage.json"),now=()=>new Date(),ledger=new UsageLedger({storagePath:file,now});
@@ -159,4 +159,22 @@ test("desktop anchor remembers bottom-right corner across scale changes, monitor
  fs.writeFileSync(file + ".bak", "{corrupt bak");
  new SettingsManager(file);
  assert(fs.readdirSync(dir).some(name => name.startsWith("settings.json.corrupt-")));
+});
+
+test("hit-regions distinguishes character rect, elliptical bubble interior/corners, and approach halo", () => {
+ const { pointInRegion, isPointInteractive, isPointNearBounds } = require("../src/domain/hit-regions.cjs");
+ const regions = [
+  { kind: "rect", x: 190, y: 370, width: 250, height: 208 },
+  { kind: "ellipse", x: 67, y: 120, width: 306, height: 190 }
+ ];
+ assert.equal(isPointInteractive(regions, 300, 450), true);
+ assert.equal(isPointInteractive(regions, 20, 20), false);
+ // Center of elliptical bubble is interactive, while outer bounding corner outside ellipse is transparent.
+ assert.equal(pointInRegion(regions[1], 220, 215), true);
+ assert.equal(pointInRegion(regions[1], 68, 121), false);
+ assert.equal(isPointInteractive(null, 300, 450), false);
+ assert.equal(pointInRegion({ kind: "rect", x: 0, y: 0, width: 0, height: 10 }, 0, 5), false);
+ const area = { x: 1267, y: 490, width: 440, height: 578 };
+ assert.equal(isPointNearBounds(area, { x: 1200, y: 500 }, 96), true);
+ assert.equal(isPointNearBounds(area, { x: 1000, y: 500 }, 96), false);
 });

@@ -1,12 +1,13 @@
 const{app,BrowserWindow,ipcMain,dialog}=require("electron"),path=require("node:path"),os=require("node:os");
 const{DreamSkinSettings,DEFAULT_SETTINGS}=require("../domain/settings.cjs"),{DreamSkinThemeLoader}=require("../domain/theme-loader.cjs"),{HostController}=require("../domain/host-controller.cjs"),{HostGuard}=require("../../../shared/host-guard.cjs");
 const {WallpaperLibrary,builtin}=require("../domain/wallpaper-library.cjs");
+const {createFileActions}=require("./file-preview.cjs");
 const {pathToFileURL}=require("node:url");
 const {execFile}=require("node:child_process"),{promisify}=require("node:util");
 const run=promisify(execFile),root=path.resolve(__dirname,"../../..");
 const localIntegration=path.join(root,"tools/local-integration");
 function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homedir(),".antigravity-dream-skin"),args=process.argv}={}){
- let win,quitting=false;
+ let win,quitting=false,fileActions;
  const windowForSkin=()=>panel?panel():win;
  function sendState(){
   const window=windowForSkin();
@@ -40,7 +41,9 @@ function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homed
  if(args.includes("--disable"))settings.update({enabled:false});
  // Host updates can reset the launch entry and drop the debug connection; keep it repaired.
  const hostGuard=new HostGuard({onEvent:()=>{try{controller.tick();}catch{}}});
- const controller=new HostController(loader,sendState,{assistantStickers,hint:()=>process.platform==="darwin"?"请退出 Antigravity 后，从这里点击联动启动":hostGuard.hint,resolveMedia:async state=>{
+ const controller=new HostController(loader,sendState,{assistantStickers,fileAction:input=>{
+  if(!quitting){fileActions??=createFileActions();return fileActions.handle(input);}
+ },hint:()=>process.platform==="darwin"?"请退出 Antigravity 后，从这里点击联动启动":hostGuard.hint,resolveMedia:async state=>{
   if(state.wallpaperId==="we:auto")await library.refresh({force:false,needWorkshop:false,needRunning:state.weOnlyWhenRunning===true});
   else if(state.wallpaperId.startsWith("we:")&&!library.weFolder(state.wallpaperId))await library.refresh({force:false,needWorkshop:false,needRunning:false});
   if(state.wallpaperId.startsWith("we:"))await library.prepare(state);
@@ -127,7 +130,7 @@ function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homed
   if(!panel&&!args.includes("--background"))void library.refresh(true).then(sendState);
   else{const t=setTimeout(()=>void library.refresh(true).then(sendState),2500);t.unref?.();}
  });
- app.on("before-quit",e=>{if(quitting)return;e.preventDefault();quitting=true;hostGuard.stop();controller.stop().finally(()=>app.quit());});
+ app.on("before-quit",e=>{if(quitting)return;e.preventDefault();quitting=true;fileActions?.close();hostGuard.stop();controller.stop().finally(()=>app.quit());});
  return {refresh:()=>controller.tick(),wake:()=>controller.wake(),setEnabled:async enabled=>{settings.update({enabled});await controller.update(settings.getAll());}};
 }
 module.exports={initializeDreamSkin};

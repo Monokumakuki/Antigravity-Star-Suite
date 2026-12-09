@@ -182,6 +182,7 @@ test('screen chat enforces human-friendly non-jargon prompt, auto-rotates sessio
  assert.match(TONE_PROFILES.warm,/喵/);
  assert.match(TONE_PROFILES.warm,/捏/);
  assert.match(TONE_PROFILES.warm,/CDP|英文技术缩写/);
+ assert.equal(require('../src/domain/screen-chat.cjs').parseResponse('[care] 我陪你歇两分钟').text,'我陪你歇两分钟');
 
  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'star-rotate-'));
  let clock=1000,frame=0,source='win:1';
@@ -223,7 +224,7 @@ test('screen chat enforces human-friendly non-jargon prompt, auto-rotates sessio
 
 test('Personality.ambientCue shows idle expressions and ScreenChat 2-day cleanup prunes expired records cleanly', async () => {
  let clock = 1000;
- const p = new Personality({ idle: ['喵~'] }, () => 0.1, () => clock);
+ const p = new Personality({ idle: ['喵~'] }, () => 0, () => clock);
  assert.equal(p.ambientCue({ enabled: true, hidden: false, busy: false, state: 'idle' }), null);
  clock += 18000;
  const cue1 = p.ambientCue({ enabled: true, hidden: false, busy: false, state: 'idle' });

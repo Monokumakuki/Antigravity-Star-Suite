@@ -3,6 +3,7 @@ const path=require("node:path"),os=require("node:os");
 const {SettingsManager}=require("../domain/settings.cjs"),{UsageLedger}=require("../domain/ledger.cjs"),{WidgetStateMachine}=require("../domain/state-machine.cjs"),{TranscriptAdapter}=require("../adapters/transcript-adapter.cjs"),{AudioManager}=require("../domain/audio-manager.cjs");
 const {HostQuotaAdapter}=require("../adapters/host-quota.cjs");
 const {ForegroundMonitor,hostPlacement,characterPlacement,snapToEdges,widgetWidth,widgetHeight,captureDesktopAnchor,desktopPlacement}=require("../domain/host-visibility.cjs");
+const {isPointInteractive,isPointNearBounds}=require("../domain/hit-regions.cjs");
 const {discover,Cdp}=require("../../../shared/host.cjs");
 const {HostGuard}=require("../../../shared/host-guard.cjs");
 const {askAntigravity,locateCli,purgeScreenCaptures,isScreenSession}=require("../domain/screen-model.cjs");
@@ -19,8 +20,9 @@ else{
  let update=null,updateTimer,releaseCheck,manualReleaseCheck=false,manualUpdatePrompt=0;
  let desktopTopmostWorker,desktopTopmostWindow;
  const mousePassthrough=new WeakMap();
- function setWidgetPassthrough(window,ignored){
-  if(mousePassthrough.get(window)===ignored)return;
+ function setWidgetPassthrough(window,ignored,force=false){
+  if(!window||window.isDestroyed())return;
+  if(!force&&mousePassthrough.get(window)===ignored)return;
   window.setIgnoreMouseEvents(ignored,{forward:true});
   mousePassthrough.set(window,ignored);
  }
@@ -42,7 +44,7 @@ else{
  let quitting=false,recoveryTimer,visualTimer,visualChecking=false,blankFrames=0,visualCheckInterval=15000,lastVisualCheck=0,uptimeCheckTimer,hostGuard;
  const recoveryLog=reason=>{try{require("node:fs").appendFileSync(path.join(dataDir,"recovery.log"),new Date().toISOString()+" "+reason+"\n");}catch{}};
  let panelTab,hostHideTimer,screenshotCleanupTimer,memoryCleanupTimer,lastAutoQuotaPopupAt=-Infinity,pendingQuotaPopup=null;
- let win,tray,panel,drag=null,source={online:false,source:"正在读取本机日志",files:0},saveTimer,displayScale=null,hostArea=null,hostLayout=null,dragTimer=null,facing="right",dockSide="",cornerDock="",artShift=0,hostWasOnline=false,offlineTimer;
+ let win,tray,panel,drag=null,hitRegions=null,cursorWasInside=false,hitPollTimer=null,source={online:false,source:"正在读取本机日志",files:0},saveTimer,displayScale=null,hostArea=null,hostLayout=null,dragTimer=null,facing="right",dockSide="",cornerDock="",artShift=0,hostWasOnline=false,offlineTimer;
  const {initializeDreamSkin}=require("../../../Antigravity-Dream-Skin/src/main/index.cjs");
  const dream=initializeDreamSkin({panel:()=>panel,assistantStickers:()=>settings.get("assistantStickers"),dataDir:process.argv.some(arg=>arg.startsWith("--data-dir="))?path.join(dataDir,"skin"):undefined});
  const foreground=new ForegroundMonitor(),quotaAdapter=new HostQuotaAdapter({persistent:true});
@@ -160,16 +162,42 @@ else{
   if(!win.isVisible())win.showInactive();
   return !nativeTranslation;
  }
+ function clearDragState(notifyRenderer=false){
+  clearInterval(dragTimer);dragTimer=null;
+  if(drag){drag=null;sm.handlePointerUp();}
+  if(notifyRenderer&&win&&!win.isDestroyed())win.webContents.send("widget:pointer-reset");
+ }
+ function evaluateCursorHit(targetWindow=win){
+  if(!targetWindow||targetWindow.isDestroyed()||targetWindow!==win||!targetWindow.isVisible())return false;
+  if(settings.get("clickThrough")){setWidgetPassthrough(targetWindow,true);return false;}
+  if(drag){setWidgetPassthrough(targetWindow,false);return true;}
+  const point=screen.getCursorScreenPoint(),area=targetWindow.getContentBounds();
+  const x=point.x-area.x,y=point.y-area.y;
+  const inside=x>=0&&y>=0&&x<area.width&&y<area.height;
+  const near=inside||isPointNearBounds(area,point,96);
+  if(inside&&!cursorWasInside)mousePassthrough.delete(targetWindow);
+  if(inside&&Array.isArray(hitRegions)){
+   const regionInteractive=isPointInteractive(hitRegions,x,y);
+   setWidgetPassthrough(targetWindow,!regionInteractive);
+  }else if(!inside&&Array.isArray(hitRegions)){
+   setWidgetPassthrough(targetWindow,true);
+  }
+  if((inside||cursorWasInside)&&!targetWindow.webContents.isLoading())targetWindow.webContents.send("widget:cursor-hit",{x,y});
+  cursorWasInside=inside;
+  return near;
+ }
  function show(){
   if(!win||win.isDestroyed())createWindow();
   if(settings.get("hostWindowOnly"))foreground.start(win.getNativeWindowHandle());
   // The widget must enter the visible state exactly once. From then on the native
   // helper controls z-order without hiding or moving the surface off-screen.
   if(!settings.get("hostWindowOnly")&&!win.isVisible())win.showInactive();
+  win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));
   syncVisibility();
   syncDesktopTopmost();
   mousePassthrough.delete(win);
-  setWidgetPassthrough(win,settings.get("clickThrough"));
+  setWidgetPassthrough(win,settings.get("clickThrough"),true);
+  evaluateCursorHit(win);
  }
  function apply(partial){
   const allowed=["scale","alwaysOnTop","reducedMotion","breathing","cornerPeek","sound","volume","soundSet","bubbleOn","turnCostOn","turnCostDurationMs","clickThrough","snap","bubblePage","manualQuota","manualPercent","manualWeeklyPercent","hostWindowOnly","easterEggs","assistantStickers","ignoreGithubUpdates","screenChat","screenChatTone","screenChatSeconds","screenCaptureScope","screenQuotaAdaptive","screenQuotaSlow","screenQuotaStop"];
@@ -186,7 +214,8 @@ else{
   syncQuotaState();
   syncDesktopTopmost();
   if(settings.get("hostWindowOnly"))foreground.start(win?.getNativeWindowHandle());else foreground.stop();
-  if(win){if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly))applyDesktopPlacement(settings.get("scale")!==oldScale&&!oldHostOnly);win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));setWidgetPassthrough(win,settings.get("clickThrough"));syncVisibility();if(partial?.cornerPeek===true&&!cornerDock)dock(facing==="left"?"left":"right");}
+  if(changes.clickThrough===true)clearDragState(true);
+  if(win){if(!settings.get("hostWindowOnly")&&(settings.get("scale")!==oldScale||oldHostOnly))applyDesktopPlacement(settings.get("scale")!==oldScale&&!oldHostOnly);win.setAlwaysOnTop(!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"));mousePassthrough.delete(win);setWidgetPassthrough(win,settings.get("clickThrough"),true);syncVisibility();if(partial?.cornerPeek===true&&!cornerDock)dock(facing==="left"?"left":"right");evaluateCursorHit(win);}
   audio.setEnabled(settings.get("sound"));audio.setVolume(settings.get("volume"));audio.setPreset(settings.get("soundSet"));publish();updateMenu();return snapshot();
  }
  function openSettings(tab="widget"){
@@ -229,22 +258,28 @@ else{
   const placement=applyDesktopPlacement(false);
   win=new BrowserWindow({...placement.bounds,frame:false,transparent:true,hasShadow:false,resizable:false,skipTaskbar:true,focusable:true,alwaysOnTop:!settings.get("hostWindowOnly")&&settings.get("alwaysOnTop"),show:false,
    webPreferences:{preload:path.join(__dirname,"preload.cjs"),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
-  win.loadFile(path.join(__dirname,"../renderer/index.html"));win.once("ready-to-show",show);win.on("closed",()=>{foreground.stop();win=null;syncDesktopTopmost();if(!quitting)setTimeout(show,250);});
+  win.loadFile(path.join(__dirname,"../renderer/index.html"));win.once("ready-to-show",show);win.on("closed",()=>{foreground.stop();clearDragState(false);hitRegions=null;cursorWasInside=false;mousePassthrough.delete(pointerWindow);win=null;syncDesktopTopmost();if(!quitting)setTimeout(show,250);});
   const pointerWindow=win;
-  // Windows can stop forwarding mouse moves after a transparent window loses focus.
-  let cursorWasInside=false;
-  const hitTimer=setInterval(()=>{
-   if(pointerWindow.isDestroyed()||!pointerWindow.isVisible()||pointerWindow.webContents.isLoading()||drag||settings.get("clickThrough"))return;
-   const point=screen.getCursorScreenPoint(),area=pointerWindow.getContentBounds();
-   const x=point.x-area.x,y=point.y-area.y;
-   const inside=x>=0&&y>=0&&x<area.width&&y<area.height;
-   if(inside||cursorWasInside)pointerWindow.webContents.send("widget:cursor-hit",{x,y});
-   cursorWasInside=inside;
-  },16);
-  pointerWindow.once("closed",()=>clearInterval(hitTimer));
+  let lastDragSyncAt=0;
+  const scheduleCursorHit=()=>{
+   clearTimeout(hitPollTimer);
+   if(quitting||pointerWindow.isDestroyed()||pointerWindow!==win)return;
+   if(drag&&!pointerWindow.webContents.isLoading()&&Date.now()-drag.lastActivityAt>250&&Date.now()-lastDragSyncAt>250){
+    lastDragSyncAt=Date.now();
+    pointerWindow.webContents.send("widget:sync-pointer");
+   }
+   const near=evaluateCursorHit(pointerWindow);
+   const delay=drag?40:(near&&!settings.get("clickThrough")?4:16);
+   hitPollTimer=setTimeout(scheduleCursorHit,delay);
+   hitPollTimer.unref?.();
+  };
+  scheduleCursorHit();
+  pointerWindow.once("closed",()=>clearTimeout(hitPollTimer));
+  pointerWindow.on("focus",()=>{mousePassthrough.delete(pointerWindow);evaluateCursorHit(pointerWindow);});
+  pointerWindow.on("blur",()=>{mousePassthrough.delete(pointerWindow);evaluateCursorHit(pointerWindow);});
   win.webContents.setWindowOpenHandler(()=>({action:"deny"}));win.webContents.on("will-navigate",e=>e.preventDefault());
-  win.webContents.on("render-process-gone",()=>{if(!quitting&&win&&!win.isDestroyed())win.destroy();});
-  win.webContents.on("did-finish-load",()=>{blankFrames=0;publish();});
+  win.webContents.on("render-process-gone",()=>{clearDragState(false);hitRegions=null;cursorWasInside=false;if(!quitting&&win&&!win.isDestroyed())win.destroy();});
+  win.webContents.on("did-finish-load",()=>{blankFrames=0;clearDragState(false);hitRegions=null;mousePassthrough.delete(pointerWindow);publish();evaluateCursorHit(pointerWindow);});
   let unresponsiveTimer;
   win.on("unresponsive",()=>{const stuck=win;clearTimeout(unresponsiveTimer);unresponsiveTimer=setTimeout(()=>{if(!quitting&&win===stuck&&!stuck.isDestroyed())stuck.destroy();},10000);});
   win.on("responsive",()=>clearTimeout(unresponsiveTimer));win.on("closed",()=>clearTimeout(unresponsiveTimer));
@@ -336,10 +371,10 @@ else{
  ipcMain.handle("widget:pointer",(e,payload)=>{
   const action=typeof payload==="string"?payload:payload?.action,raw=payload?.point,point=raw&&Number.isFinite(raw.x)&&Number.isFinite(raw.y)&&Math.abs(raw.x)<100000&&Math.abs(raw.y)<100000?{x:raw.x,y:raw.y}:null;
   if(!trusted(e)||!win)return{moved:false};
-  if(action==="down"){clearInterval(dragTimer);setWidgetPassthrough(win,false);const start=point||screen.getCursorScreenPoint();drag={point:start,last:start,bounds:{...win.getBounds(),...bounds(displayScale||settings.get("scale"))},visualX:win.getBounds().x+(bounds(displayScale||settings.get("scale")).width-(displayScale||settings.get("scale")))/2+artShift,moved:false};sm.handlePointerDown();}
-  else if(action==="move"&&point)dragMove(point);
+  if(action==="down"){clearInterval(dragTimer);setWidgetPassthrough(win,false);const start=point||screen.getCursorScreenPoint();const now=Date.now();drag={point:start,last:start,downAt:now,lastActivityAt:now,bounds:{...win.getBounds(),...bounds(displayScale||settings.get("scale"))},visualX:win.getBounds().x+(bounds(displayScale||settings.get("scale")).width-(displayScale||settings.get("scale")))/2+artShift,moved:false};sm.handlePointerDown();}
+  else if(action==="move"&&point){if(drag)drag.lastActivityAt=Date.now();dragMove(point);}
   else if(action==="up"||action==="cancel"){
-   clearInterval(dragTimer);dragTimer=null;if(!drag)return{moved:false};dragMove();const moved=drag.moved;drag=null;
+   clearInterval(dragTimer);dragTimer=null;if(!drag){mousePassthrough.delete(win);evaluateCursorHit(win);return{moved:false};}dragMove();const moved=drag.moved;drag=null;
    if(moved){const size=displayScale||settings.get("scale"),old={...win.getBounds(),...bounds(size)},area=hostArea||screen.getDisplayMatching(old).workArea;
     let visualX=old.x+(old.width-size)/2+artShift,y=old.y;
     if(settings.get("snap"))({visualX,y}=snapToEdges(area,size,old.height,visualX,y));
@@ -348,12 +383,24 @@ else{
     cornerDock=dockSide&&Math.abs(placement.bounds.y+placement.bounds.height-area.y-area.height)<=4?dockSide:"";
     facing=visualX+size/2<area.x+area.width/2?"left":"right";
     if(hostArea)settings.update({hostDock:dockSide,hostOffsetX:Math.max(0,hostArea.x+hostArea.width-placement.visualX-size),hostOffsetY:Math.max(0,hostArea.y+hostArea.height-placement.bounds.y-old.height)});else settings.update(captureDesktopAnchor(area,size,placement.visualX,placement.bounds.y,old.height).patch);
-   }sm.handlePointerUp();return{moved};
+   }sm.handlePointerUp();mousePassthrough.delete(win);evaluateCursorHit(win);return{moved};
   }else if(action==="pet")sm.handlePetting();
   return{moved:!!drag?.moved};
  });
+ ipcMain.on("widget:hit-regions",(e,regions)=>{
+  if(!win||e.sender!==win.webContents||!Array.isArray(regions))return;
+  hitRegions=regions.filter(r=>r&&Number.isFinite(r.x)&&Number.isFinite(r.y)&&Number.isFinite(r.width)&&Number.isFinite(r.height)).slice(0,16);
+  evaluateCursorHit(win);
+ });
  ipcMain.on("widget:hit",(e,interactive)=>{
-  if(win&&e.sender===win.webContents&&!drag)setWidgetPassthrough(win,settings.get("clickThrough")||interactive!==true);
+  if(!win||e.sender!==win.webContents)return;
+  if(settings.get("clickThrough")){setWidgetPassthrough(win,true);return;}
+  if(drag){setWidgetPassthrough(win,false);return;}
+  if(interactive!==true&&Array.isArray(hitRegions)){
+   const point=screen.getCursorScreenPoint(),area=win.getContentBounds();
+   if(isPointInteractive(hitRegions,point.x-area.x,point.y-area.y))return;
+  }
+  setWidgetPassthrough(win,interactive!==true);
  });
  ipcMain.handle("widget:audio",(e,type)=>trusted(e)&&["press","release"].includes(type)?audio.getAudioFile(type):null);
  quotaAdapter.on("refreshing",publish);
@@ -491,19 +538,19 @@ else{
    }catch(error){if(win===checked&&!checked.isDestroyed()){recoveryLog("surface-check-recreate "+error.message);checked.destroy();}}
    finally{visualChecking=false;}
   },15000);
-  const resume=()=>{drag=null;hostLayout=null;foreground.stop();show();publish();
+  const resume=()=>{clearDragState(true);hostLayout=null;foreground.stop();show();publish();
    if(win&&!win.isDestroyed()){
      win.webContents.send('widget:force-repaint');
      win.webContents.invalidate();
    }
   };
   powerMonitor.on("resume",resume);powerMonitor.on("unlock-screen",resume);
-  const syncDisplay=()=>{if(settings.get("hostWindowOnly")){syncVisibility();publish();}else if(!drag){applyDesktopPlacement(false);publish();}};
+  const syncDisplay=()=>{if(settings.get("hostWindowOnly")){syncVisibility();publish();}else if(!drag){applyDesktopPlacement(false);publish();}mousePassthrough.delete(win);evaluateCursorHit(win);};
   screen.on("display-added",syncDisplay);
   screen.on("display-removed",syncDisplay);
   screen.on("display-metrics-changed",syncDisplay);
  });
- app.on("before-quit",event=>{if(event.defaultPrevented)return;quitting=true;syncDesktopTopmost();cancelHostHide();clearTimeout(pendingQuotaPopup?.timer);pendingQuotaPopup=null;clearInterval(screenshotCleanupTimer);clearInterval(memoryCleanupTimer);screenChat.stop();clearInterval(updateTimer);clearInterval(visualTimer);clearInterval(uptimeCheckTimer);clearInterval(recoveryTimer);clearInterval(dragTimer);hostGuard?.stop();foreground.stop();adapter.stop();quotaAdapter.stop();sm.destroy();clearTimeout(saveTimer);ledger.save();globalShortcut.unregisterAll();tray?.destroy();});
+ app.on("before-quit",event=>{if(event.defaultPrevented)return;quitting=true;clearTimeout(hitPollTimer);syncDesktopTopmost();cancelHostHide();clearTimeout(pendingQuotaPopup?.timer);pendingQuotaPopup=null;clearInterval(screenshotCleanupTimer);clearInterval(memoryCleanupTimer);screenChat.stop();clearInterval(updateTimer);clearInterval(visualTimer);clearInterval(uptimeCheckTimer);clearInterval(recoveryTimer);clearInterval(dragTimer);hostGuard?.stop();foreground.stop();adapter.stop();quotaAdapter.stop();sm.destroy();clearTimeout(saveTimer);ledger.save();globalShortcut.unregisterAll();tray?.destroy();});
  app.on("window-all-closed",()=>{if(!tray)app.quit();});
 }
 

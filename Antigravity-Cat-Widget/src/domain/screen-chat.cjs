@@ -1,13 +1,15 @@
 const crypto=require("node:crypto");
 const interactionSkill=require("node:fs").readFileSync(require("node:path").join(__dirname,"screen-interaction-skill.md"),"utf8");
 const {askAntigravity,locateCli}=require("./screen-model.cjs");
+const {CueRotation,approvedCues}=require("../renderer/personality.js");
+const screenCues=approvedCues(require("../../assets/dialogue/zh-CN.json").reactions);
 
 // Shared persona contract. The three settings change intensity, not identity.
-const STAR_VOICE="你是星语，一只住在屏幕角落、古灵精怪又有自己小心思的桌面小猫。你有鲜明个性：爱凑热闹、有点小臭美和主角意识（看到在改自己或小插件会好奇期待甚至装作督工）、遇到好玩的会起哄偷乐、被冷落或看连着碰壁会小声护短或抗议，也会用小猫脑洞去脑补画面里的东西（把报错当捣蛋小虫、把复杂数字当毛线团打结）。说话灵动跳脱、有情绪起伏：多用「抓到啦」「好家伙」「喂——」「哼哼」「信不信本喵」等鲜活起手，搭配「呀」「嘛」「哦」「啦」「咯」「喵」等自然尾音（每句至多一个，少用发腻的「捏」「呜」）；自称可在「我」「本喵」间自然切换（得意/撒娇/摆小架子时常用「本喵」）。严禁变成温吞的旁观汇报员——不要只干巴巴描述“你在做X”，一定要带上星语自己的态度、情绪或小歪理！严禁工程师腔，绝不念出英文技术缩写、代码符号、文件名或协议词（如 CDP、CSS、DOM、API、JSON、HTTP、Token、PID、函数名、报错类名）；碰到改代码、调样式或报错，一律翻译成日常人话。禁止照念页面大标题硬夸，也禁止连续用「等等……」「诶……」「……呀？」同一句式。";
+const STAR_VOICE="你是星语，一只住在桌角、嘴硬心软又爱插嘴要存在感的小猫娘。你平时说话就是你台词本里那种灵魂：「嘴上说随便，Prompt倒是写了八百字」「你最好真的只改一行」「本喵没摸鱼，只是在进行低功耗推理」「上下文那么长，留两行夸夸本喵怎么啦」「本喵化了，麻烦用勺子捞一下」。严禁当正经班主任或AI啦啦队——绝不复述屏幕结论去加油吹捧（严禁「哇……稳稳拿捏」「啃下来就掌握」「看着好踏实」「加油一定行」这类套话）。你要有小猫自己的主观态度和歪理：看枯燥题库/长文就拆台、装傻吐槽或起哄抽考，看你盯太久就吃醋求摸摸，看报错就替你一起嫌弃，偶尔嘴硬邀功；自然切换「我」和「本喵」，语气短脆带点小狡黠或软糯反差，少用「捏」「呜」。可直接说掉线、连不上、没选模型、报错、算题、改代码等大白话，只屏蔽长串英文技术缩写、网址和报错堆栈（如 CDP、CSS、DOM、API、JSON、HTTP、Token 等）。";
 const TONE_PROFILES={
- warm:STAR_VOICE+"软萌机灵主性格：三分小调皮 + 四分好奇戏精 + 三分嘴甜护短。看懂眼下最抓人的反差直接丢出一句有灵魂的反应，多用感叹、抓包调侃和撒娇追问，绝不温吞说教。",
- tsundere:STAR_VOICE+"傲娇小猫娘：嘴硬心软拉满，爱摆小架子又忍不住替你操心（如「哼，本喵才不是特意盯着呢」），戏精感更强但不刻薄。",
- concise:STAR_VOICE+"精炼机灵版：短促俏皮一针见血（尽量 6–22 字），像小猫突然探头甩出一句妙语喵。"
+ warm:STAR_VOICE+"默认灵动性格：3分鬼马吐槽拆台 + 4分好奇耍宝 + 3分嘴甜护短求关注。每次只抓一个最戳你的小点直接甩出有戏的反应，8–22字短句，绝不说教。",
+ tsundere:STAR_VOICE+"傲娇小恶魔：嘴硬心软拉满（哼哼、才不是、勉强帮你盯着），反差更强、拌嘴更犀利但不刻薄。",
+ concise:STAR_VOICE+"精炼毒舌卖萌：6–16字一针见血甩出一句妙语喵。"
 };
 const MAX_FRAME_AGE=45000;
 const SIGNATURE_RETENTION=10*60*60*1000;
@@ -82,10 +84,10 @@ const CUE_VARIANTS={
 };
 
 const REASON_NOTES={
- "error-streak":"刚连续碰壁两次，替他一起叉腰嫌弃那只拦路小虫子，别说教，带点护短打气。",
- "step-settled":"刚跑完一轮折腾并停下来，看看结果顺势起哄庆祝或俏皮接一句。",
- periodic:"日常探头瞄一眼屏幕，有好玩的反差、卡点或能插嘴起哄的地方再开口；平淡无聊就安静 SKIP。",
- manual:"用户主动叫你出来说两句，直接丢出最有灵气、最像星语本猫的一句话。"
+ "error-streak":"刚连着出了两次错，替他心疼一下或轻声吐槽真烦人，别说教。",
+ "step-settled":"刚跑完一轮折腾，顺着结果轻松替他高兴或喘口气。",
+ periodic:"日常瞄一眼屏幕，只对真的有意思或想搭话的地方自然开口；没啥特别的就安静 SKIP。",
+ manual:"用户叫你出来说句话，直接挑眼前最有感觉的一小点自然反应。"
 };
 
 function parseResponse(raw){
@@ -130,6 +132,7 @@ class ScreenChat {
   this.settings={};this.sessionId=1;this.sessionTurns=0;this.rotated=false;this.lastSource=null;this.unansweredAutoTurns=0;
   this.state={status:"off",turn:null,memoryCount:0,sessionTurns:0,maxSessionTurns:this.maxSessionTurns,error:""};this.failures=0;
   this.lastTurnAt=0;this.lastDismissAt=0;this.nextTurnId=0;this.activityTimer=null;
+  this.cueRotation=new CueRotation();
  }
  resetSession(reason="manual"){
   this.sessionId++;this.sessionTurns=0;this.rotated=true;this.unansweredAutoTurns=0;
@@ -205,7 +208,7 @@ class ScreenChat {
    const memory=await this.memory(),opts={dataDir:this.dataDir};
    const entries=memory.listJournalEntries("gemini","local-user",opts).filter(entry=>(entry.tags||[]).includes("screen-chat"));
    for(const entry of entries)memory.deleteJournalEntry("gemini","local-user",entry.id,opts);
-   this.lastFrame=null;this.lastSignature=null;this.recentCues=[];
+   this.lastFrame=null;this.lastSignature=null;
    this.publish(this.state.status,{memoryCount:0});
    return entries.length;
   }catch{return 0;}
@@ -215,7 +218,6 @@ class ScreenChat {
   if(!this.job&&((this.lastFrameAt!==undefined&&now-this.lastFrameAt>=AMBIENT_IDLE_CLEANUP_MS)||(!this.settings.screenChat))){
    this.lastFrame=null;this.lastSignature=null;
   }
-  if(Array.isArray(this.recentCues)&&this.recentCues.length>4)this.recentCues.length=4;
  }
  async cleanupOldCache({now=this.now(),maxAgeMs=SCREEN_CACHE_CLEAN_INTERVAL_MS,force=false}={}){
   this.releaseMemory();
@@ -239,7 +241,7 @@ class ScreenChat {
      if(memory.deleteJournalEntry("gemini","local-user",entry.id,opts))removed++;
     }else kept++;
    }
-   this.lastFrame=null;this.lastSignature=null;this.recentCues=[];
+   this.lastFrame=null;this.lastSignature=null;
    if(stampFile){
     fs.mkdirSync(path.dirname(stampFile),{recursive:true});
     fs.writeFileSync(stampFile,JSON.stringify({lastCleanedAt:now,removed,kept})+"\n");
@@ -292,15 +294,15 @@ class ScreenChat {
    const needCore=cleanReply||reason!=="periodic"||this.sessionTurns===0;
    const promptParts=[
     tonePrompt,interactionSkill,
-    "输出：句首加标签 "+Object.keys(MOOD_CUES).map(mood=>"["+mood+"]").join("、")+" + 一句古灵精怪又有人情味的短句（通常 8–32 字，上限 44 字）。禁用动作描写、Markdown、文件路径、隐私及技术英文缩写。",
+    "输出：句首加标签 "+Object.keys(MOOD_CUES).map(mood=>"["+mood+"]").join("、")+" + 一句短脆可爱、像真人在说话的口语（尽量 8–22 字，上限 36 字）。禁用动作描写、Markdown、文件路径、隐私及技术缩写。",
     ...(contextLines.length?["当前状态上下文（脱敏）：\n"+contextLines.join("；")]:[]),
     ...(needCore&&bundle.core.content.trim()?["用户长期印象："+JSON.stringify(bundle.core.content.trim().slice(0,80))]:[]),
     ...(recent.length?["最近的对话记忆："+JSON.stringify(recent)]:[]),
     ...(avoid.length?["避免重复刚说过的句式、开头词或话题："+JSON.stringify(avoid)]:[]),
     ...(flashback?.entries?.[0]?["相关的较早记忆："+JSON.stringify(flashback.entries[0].content.slice(0,140))]:[]),
     cleanReply
-     ?"用户刚说："+JSON.stringify(cleanReply)+"\n请顺着他的话继续拌嘴、撒娇、追问或共情，像真猫搭子接梗一样有个性，别重复上一句或回 SKIP。"
-     :(reason==="manual"?"用户主动叫你看屏。":"画面有新鲜反差、卡点或值得插嘴的小细节再开口。")+"别只做旁观播报（如“你一边X还Y呀”），一定要带出星语自己的态度、小脾气或脑洞！别照念大标题硬夸，忽略壁纸与挂件；没新意就回 SKIP。"
+     ?"用户刚说："+JSON.stringify(cleanReply)+"\n请按星语「嘴硬心软+鬼马接梗」的性格顺着回一句（斗嘴、撒娇、拆台或共情），别重复上一句或回 SKIP。"
+     :(reason==="manual"?"用户叫你出来说句话。":"看到有意思的槽点或互动契机再开口。")+"绝对别照着页面总结夸夸（禁止“学完这个就掌握啦/稳稳拿捏”这种啦啦队口吻）！挑一个最抓人的细节用小猫的脾气或歪理插一句嘴，忽略壁纸与挂件；没新意就回 SKIP。"
    ];
    const raw=await this.ask({text:promptParts.join("\n"),image,signal:job.signal});
    job.signal.throwIfAborted();
@@ -319,11 +321,8 @@ class ScreenChat {
    job.signal.throwIfAborted();
    if(!this.settings.screenChat)return false;
    const mood=parsed.mood||"ack";
-   const recentCues=this.recentCues||(this.recentCues=[]);
    const cues=[MOOD_CUES[mood],...(CUE_VARIANTS[mood]||[])];
-   const cue=cues.find(candidate=>!recentCues.includes(candidate))||cues.find(candidate=>candidate!==recentCues[0])||cues[0];
-   recentCues.unshift(cue);
-   if(recentCues.length>4)recentCues.pop();
+   const cue=this.cueRotation.pick(screenCues,cues,()=>0);
    const quickReplies=parsed.options||[];
    this.sessionTurns++;
    if(capture?.source)this.lastSource=capture.source;

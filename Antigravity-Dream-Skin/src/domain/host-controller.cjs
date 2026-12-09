@@ -4,6 +4,7 @@ const path = require("node:path");
 const { discover, Cdp } = require("../../../shared/host.cjs");
 const { installTheme } = require("../host/theme.cjs");
 const { syncReplyStickers } = require("../host/reply-stickers.cjs");
+const { installFileLinks } = require("../host/file-links.cjs");
 const { AssetServer } = require("./asset-server.cjs");
 
 function defaultDevToolsDir() {
@@ -18,6 +19,7 @@ class HostController {
     this.loader = loader;
     this.resolveMedia = options.resolveMedia;
     this.assistantStickers = options.assistantStickers;
+    this.fileAction = options.fileAction;
     this.onStatus = onStatus;
     this.discover = options.discover || discover;
     this.createClient = options.createClient || (url => new Cdp(url));
@@ -204,6 +206,7 @@ class HostController {
         "({ready:document.readyState,themed:!!window.__agyDreamSkinV2?.status().applied,mediaKey:window.__agyDreamSkinV2?.status().mediaKey,owner:window.__agyDreamSkinV2?.owner,hasRoot:!!((document.querySelector('#root,#app,#agy-app,main')?.getBoundingClientRect().height||0)>innerHeight*.4||[...(document.body?.children||[])].some(el=>!el.id.startsWith('agy-dream')&&el.getBoundingClientRect().height>innerHeight*.4))})"
       );
       if (revision !== this.revision || this.stopping) return;
+      if(this.fileAction)await this.syncFileLinks(connection).catch(()=>{});
       if (!settings.enabled) {
         await this.syncStickers(client).catch(() => {});
         if (current.themed && current.owner === this.owner) {
@@ -289,6 +292,21 @@ class HostController {
       return { connected: false, applied: false, message: "暂未接入：" + error.message };
     }
   }
+  async syncFileLinks(connection){
+    const {client}=connection;
+    if(!connection.fileBinding){
+      const name="__starFileAction_"+this.owner.replace(/-/g,"");
+      client.onBinding=event=>{
+        if(event.name!==name||typeof event.payload!=="string"||event.payload.length>8192)return;
+        const input=JSON.parse(event.payload);
+        if(!["preview","reveal"].includes(input.action)||typeof input.uri!=="string")return;
+        void Promise.resolve(this.fileAction(input)).catch(()=>{});
+      };
+      await client.send("Runtime.addBinding",{name});
+      connection.fileBinding=name;
+    }
+    await client.evaluate(`(${installFileLinks.toString()})(${JSON.stringify(connection.fileBinding)})`);
+  }
   async previewOpacity(value){
     this.pendingOpacity=value;
     if(this.previewingOpacity)return;
@@ -367,7 +385,7 @@ class HostController {
     try { await this.inflight; } catch {}
     await Promise.allSettled([...this.connections.values()].map(async ({client})=>{
       try {
-        if (!client.closed) await client.evaluate((this.assistantStickers?"window.__starSuiteReplyStickers?.();":"")+"window.__agyDreamSkinV2?.owner===" + JSON.stringify(this.owner) + " ? window.__agyDreamSkinV2.destroy() : null");
+        if (!client.closed) await client.evaluate((this.fileAction?"window.__starSuiteFileLinks?.();":"")+(this.assistantStickers?"window.__starSuiteReplyStickers?.();":"")+"window.__agyDreamSkinV2?.owner===" + JSON.stringify(this.owner) + " ? window.__agyDreamSkinV2.destroy() : null");
       } finally {client.close();}
     }));
     this.connections.clear();
