@@ -8,7 +8,17 @@ const run=promisify(execFile),root=path.resolve(__dirname,"../../..");
 const localIntegration=path.join(root,"tools/local-integration");
 function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homedir(),".antigravity-dream-skin"),args=process.argv}={}){
  let win,quitting=false,fileActions;
+ const previewWindows=new WeakSet();
  const windowForSkin=()=>panel?panel():win;
+ function watchPreviewWindow(window){
+  if(previewWindows.has(window))return;
+  previewWindows.add(window);
+  const report=visible=>{
+   if(!window.isDestroyed())window.webContents.send("dream:preview-visible",visible);
+  };
+  for(const event of ["hide","minimize"])window.on(event,()=>report(false));
+  for(const event of ["show","restore"])window.on(event,()=>report(true));
+ }
  function sendState(){
   const window=windowForSkin();
   if(window&&!window.isDestroyed())window.webContents.send("dream:state",snapshot());
@@ -66,7 +76,13 @@ function initializeDreamSkin({panel,assistantStickers,dataDir=path.join(os.homed
   win.on("closed",()=>{win=null;app.quit();});
  }
  const trusted=e=>{const window=windowForSkin();return window&&!window.isDestroyed()&&e.sender===window.webContents;};
- ipcMain.handle("dream:get",e=>{if(!trusted(e))return null;if(!library.workshopCheckedAt)void library.refresh(false).then(sendState);return snapshot();});
+ ipcMain.handle("dream:get",e=>{
+  if(!trusted(e))return null;
+  const window=windowForSkin();
+  watchPreviewWindow(window);
+  if(!library.workshopCheckedAt)void library.refresh(false).then(sendState);
+  return {...snapshot(),previewWindowVisible:window.isVisible()&&!window.isMinimized()};
+ });
  ipcMain.handle("dream:save",async(e,partial)=>{if(!trusted(e))return null;const allowed=Object.fromEntries(Object.entries(partial||{}).filter(([k])=>["enabled","fallbackWall","weOnlyWhenRunning","wallpaperId","favorites","wallPresets",...presets].includes(k)));settings.update(allowed);await controller.update(settings.getAll());return snapshot();});
  ipcMain.on("dream:opacity",(event,value)=>{
   if(trusted(event)&&typeof value==="number"&&Number.isFinite(value))controller.previewOpacity(Math.max(0,Math.min(100,value)));

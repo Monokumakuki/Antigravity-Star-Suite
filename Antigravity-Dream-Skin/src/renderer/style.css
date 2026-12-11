@@ -9,7 +9,7 @@ body>aside{display:contents}body>main{grid-area:main;width:100%;padding:0;overfl
 body>aside>.eyebrow{grid-area:eyebrow}body>aside>h1{grid-area:title;margin:0}body>aside>.connection{grid-area:connection}body>aside>section:first-of-type{grid-area:toggle;margin:0;padding:8px 0}
 body>aside>.advanced{grid-area:advanced}body>aside>section:last-of-type{grid-area:protection;margin:0}body>aside>.bottom{grid-area:actions;display:flex;flex-wrap:wrap}
 main header{display:flex;margin-bottom:12px}main header .eyebrow{display:none}
-.stage{aspect-ratio:16/8;min-height:260px}.stage>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
+.stage{aspect-ratio:16/8;min-height:260px}.stage>video{position:absolute;max-width:none;object-fit:contain;pointer-events:none}
 .stage[data-tone="dark"]{background:#241c35}.stage[data-tone="dark"] .welcome :is(h3,.composer,.cards span),.stage[data-tone="dark"] .work{background:#241c35d9;border-color:#58466f;color:#ece0ff}
 .panel-card{background:#fcfaff;border:1px solid #e3daef;border-radius:14px;padding:15px 17px;margin:14px 0}
 .section-heading,.row-actions,.style-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}

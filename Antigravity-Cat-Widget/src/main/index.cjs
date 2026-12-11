@@ -46,7 +46,7 @@ else{
  let panelTab,hostHideTimer,screenshotCleanupTimer,memoryCleanupTimer,lastAutoQuotaPopupAt=-Infinity,pendingQuotaPopup=null;
  let win,tray,panel,drag=null,hitRegions=null,cursorWasInside=false,hitPollTimer=null,source={online:false,source:"正在读取本机日志",files:0},saveTimer,displayScale=null,hostArea=null,hostLayout=null,dragTimer=null,facing="right",dockSide="",cornerDock="",artShift=0,hostWasOnline=false,offlineTimer;
  const {initializeDreamSkin}=require("../../../Antigravity-Dream-Skin/src/main/index.cjs");
- const dream=initializeDreamSkin({panel:()=>panel,assistantStickers:()=>settings.get("assistantStickers"),dataDir:process.argv.some(arg=>arg.startsWith("--data-dir="))?path.join(dataDir,"skin"):undefined});
+ const dream=initializeDreamSkin({panel:()=>panelTab==="skin"?panel:null,assistantStickers:()=>settings.get("assistantStickers"),dataDir:process.argv.some(arg=>arg.startsWith("--data-dir="))?path.join(dataDir,"skin"):undefined});
  const foreground=new ForegroundMonitor(),quotaAdapter=new HostQuotaAdapter({persistent:true});
  const dialogue=require("../../assets/dialogue/zh-CN.json");
  const running=new Set();

@@ -20,7 +20,7 @@ for arch in arm64 x64; do
   mkdir -p "$app"
   for project in Antigravity-Cat-Widget Antigravity-Dream-Skin; do
     mkdir -p "$app/$project"
-    cp -R "$project/src" "$project/assets" "$app/$project/"
+    node tools/copy-runtime-project.cjs "$project" "$app/$project"
   done
   cp -R shared "$app/"
   cp LICENSE NOTICE.md "$app/"

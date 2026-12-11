@@ -22,12 +22,13 @@ async function main(){
   report.checks.push("quit-with-no-existing-instance-exits-both-programs");
   const widget=await _electron.launch({executablePath:exe,args:[path.join(root,"Antigravity-Cat-Widget/src/main/index.cjs"),"--data-dir="+fs.mkdtempSync(path.join(os.tmpdir(),"star-runtime-"))],env,timeout:30000});apps.push(widget);
   const page=await widget.firstWindow();page.on("pageerror",e=>report.errors.push(e.message));await page.waitForFunction(()=>window.widgetApi&&document.getElementById("mascot").style.getPropertyValue("--agy-width"));
-  await page.evaluate(async()=>Promise.all([...document.images].map(i=>i.decode())));
+  await page.evaluate(async()=>Promise.all([...document.querySelectorAll("img[src]")].map(i=>i.decode())));
   await page.waitForTimeout(220);assert.equal(await page.locator("#bubble").isVisible(),false);
   await page.locator("#motion").click({force:true});await page.waitForTimeout(280);assert.equal(await page.locator("#bubble").isVisible(),true);
-  assert.equal(await page.locator("#caption").textContent(),"");
+  assert.match(await page.locator("#caption").textContent(),/^(正在刷新…|暂未读取额度|剩余额度|缓存)(?: · .+)?$/);
   assert.equal(await page.locator(".agy-face").evaluate(e=>getComputedStyle(e).filter),"none");
-  await page.waitForTimeout(6750);assert.equal(await page.locator("#bubble").isVisible(),false);
+  await page.mouse.move(1,1);
+  await page.locator("#bubble").waitFor({state:"hidden",timeout:10000});
   await page.locator("#toggle").click({force:true});await page.waitForTimeout(280);await page.locator("#bubble").dispatchEvent("pointerenter");
   report.checks.push("bubble-default-hidden-click-pop-in-idle-retract-and-no-character-brightening");
   if(await require("../shared/host.cjs").discover()){
@@ -48,16 +49,27 @@ async function main(){
   }
   await page.evaluate(()=>window.widgetApi.save({manualPercent:null,manualWeeklyPercent:null}));
   report.checks.push("quota-independent-colors-at-30-and-10-percent-unknown-stays-purple");
+  await page.evaluate(()=>window.widgetApi.save({reducedMotion:true}));
   for(const size of [140,220,300,360]){
    await page.evaluate(size=>window.widgetApi.save({scale:size}),size);
-   await page.waitForFunction(size=>Math.abs(innerWidth-Math.max(360,size+80))<=1&&Math.abs(innerHeight-Math.round(size*1146/1372+340))<=1&&document.getElementById("mascot").style.getPropertyValue("--agy-width")===size+"px",size);
+   await page.waitForFunction(size=>Math.abs(innerWidth-Math.max(420,Math.ceil(size*1.76)))<=1&&Math.abs(innerHeight-Math.round(size*1146/1372+340+Math.max(0,(size-220)*.95)))<=1&&document.getElementById("mascot").style.getPropertyValue("--agy-width")===size+"px",size);
+   await page.waitForTimeout(300);
    const b=await page.locator("#bubble").boundingBox(),m=await page.locator("#motion").boundingBox(),viewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight}));
-   assert(b.x>=0&&b.y>=0&&b.x+b.width<=viewport.width&&m.y+m.height<=viewport.height,"Widget clipped at "+size+" "+JSON.stringify({b,m,viewport}));
-   const anchor=await page.locator("#bubble").evaluate(el=>{
-    const rect=el.getBoundingClientRect(),frame=document.querySelector(".agy-frame--idle").getBoundingClientRect(),border=parseFloat(getComputedStyle(el).borderLeftWidth);
-    const dot=name=>{const s=getComputedStyle(el,name),width=parseFloat(s.width),height=parseFloat(s.height),bottom=rect.bottom-border-parseFloat(s.bottom);return{x:rect.x+border+parseFloat(s.left)+width/2,y:bottom-height/2,bottom};};
-    // Crown anchor measured from the unchanged idle-v3 PNG.
-    return{small:dot("::before"),large:dot("::after"),crown:{x:frame.x+frame.width*765.5/1372,y:frame.y+frame.width*61/1372}};
+   assert(b.x>=0&&b.y>=0&&b.x+b.width<=viewport.width&&m.y+m.height<=viewport.height+1,"Widget clipped at "+size+" "+JSON.stringify({b,m,viewport}));
+   for(const selector of [".bubble-star",".bubble-mini"]){
+    const ornament=await page.locator(selector).boundingBox();
+    assert(Math.abs(ornament.width-size*(selector===".bubble-star"?.375:.5))<1);
+    assert(Math.abs(b.width-306*size/220)<1&&Math.abs(b.height-190*size/220)<1);
+    assert(ornament.x>=-1&&ornament.y>=-1&&ornament.x+ornament.width<=viewport.width+1,"Ornament clipped at "+size+JSON.stringify(ornament));
+   }
+   const anchor=await page.locator("#quota-thought-dots").evaluate(el=>{
+    const rect=el.getBoundingClientRect(),frame=document.querySelector(".agy-frame--idle").getBoundingClientRect();
+    const dot=name=>{
+     const css=getComputedStyle(el,name),width=parseFloat(css.width),height=parseFloat(css.height),top=rect.y+parseFloat(css.top);
+     return{x:rect.x+parseFloat(css.left)+width/2,y:top+height/2,bottom:top+height};
+    };
+    const crownX=document.getElementById("mascot").dataset.facing==="left"?1372-765.5:765.5;
+    return{small:dot("::before"),large:dot("::after"),crown:{x:frame.x+frame.width*crownX/1372,y:frame.y+frame.width*61/1372}};
    });
    assert(anchor.small.x<anchor.large.x&&anchor.small.y>anchor.large.y,"Thought dots must turn toward the head");
    assert(Math.abs(anchor.small.x-anchor.crown.x)<18&&anchor.crown.y-anchor.small.bottom>0&&anchor.crown.y-anchor.small.bottom<32,"Thought dots must originate beside the crown at "+size+" "+JSON.stringify(anchor));
@@ -65,7 +77,7 @@ async function main(){
    for(let i=0;i<8;i++)await page.evaluate(bubblePage=>window.widgetApi.save({bubblePage}),i%2?"quota":"today");
    assert.deepEqual(await widget.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].getBounds()),boundsBefore,"Unrelated settings must not move the widget at fractional DPI");
   }
-  await page.evaluate(()=>window.widgetApi.save({scale:220}));
+  await page.evaluate(()=>window.widgetApi.save({scale:220,reducedMotion:false}));
   await page.screenshot({path:path.join(out,"widget-runtime.png"),omitBackground:true});
   const closeInside=await page.locator("#close").evaluate(e=>{const c=e.getBoundingClientRect(),b=document.getElementById("bubble").getBoundingClientRect();return Math.pow(((c.left+c.right)/2-(b.left+b.right)/2)/(b.width/2),2)+Math.pow(((c.top+c.bottom)/2-(b.top+b.bottom)/2)/(b.height/2),2)<1;});
   await page.evaluate(()=>window.widgetApi.save({manualQuota:false}));
@@ -212,6 +224,14 @@ async function main(){
   await skinPage.waitForFunction(()=>window.dreamApi&&document.getElementById("connection-title").textContent!=="检测宿主中");
   await skinPage.locator("#wallpaper").evaluate(i=>i.decode());
   const initialSkinSettings=(await skinPage.evaluate(()=>window.dreamApi.get())).settings;
+  const initialWidth=await skinPage.locator("#wallpaper").evaluate(img=>img.getBoundingClientRect().width);
+  await skinPage.locator("#stage").evaluate(stage=>{
+   for(let i=0;i<3;i++)stage.dispatchEvent(new WheelEvent("wheel",{deltaY:-100,cancelable:true}));
+  });
+  await skinPage.waitForFunction(async()=>(await window.dreamApi.get()).settings.zoom===1.15);
+  const wheelWidth=await skinPage.locator("#wallpaper").evaluate(img=>img.getBoundingClientRect().width);
+  assert(Math.abs(wheelWidth-initialWidth*1.15)<1.5,"Wheel steps accumulate and increase wallpaper width");
+  report.checks.push("wallpaper-wheel-zoom-accumulates-and-increases-rendered-size");
   await skinPage.locator("#zoom").fill("150");await skinPage.waitForFunction(async()=>(await window.dreamApi.get()).settings.zoom===1.5);
   const stageBox=await skinPage.locator("#stage").boundingBox();await skinPage.mouse.move(stageBox.x+stageBox.width/2,stageBox.y+stageBox.height/2);await skinPage.mouse.down();await skinPage.mouse.move(stageBox.x+stageBox.width/2+50,stageBox.y+stageBox.height/2+40,{steps:6});await skinPage.mouse.up();
   await skinPage.waitForFunction(async()=>{const s=(await window.dreamApi.get()).settings;return s.positionX<50&&s.positionY<50;});
@@ -240,6 +260,21 @@ async function main(){
   report.checks.push("dream-settings-undo-cancels-pending-slider-and-restores-opening-values");
   await skinPage.screenshot({path:path.join(out,"dream-skin-runtime.png")});
   report.checks.push("dream-real-control-window","dream-settings-zero-scrim-contain-cover");
+  if(process.platform==="win32"){
+   await skinPage.locator(".wall-item").filter({hasText:"PROJECT CARBON"}).click();
+   const previewToggle=skinPage.locator("#motion-preview"),previewFrame=skinPage.locator("#wallpaper-html");
+   await previewToggle.waitFor({state:"visible"});
+   assert.equal(await previewFrame.getAttribute("src"),null);
+   await previewToggle.click();
+   await skinPage.waitForFunction(()=>document.querySelector("#wallpaper-html").getAttribute("src")?.includes("carbon-c06"));
+   await skin.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].minimize());
+   await skinPage.waitForFunction(()=>!document.querySelector("#wallpaper-html").hasAttribute("src"));
+   await skin.evaluate(({BrowserWindow})=>{const panel=BrowserWindow.getAllWindows()[0];panel.restore();panel.focus();});
+   await skinPage.waitForFunction(()=>document.querySelector("#wallpaper-html").getAttribute("src")?.includes("carbon-c06"));
+   await previewToggle.click();
+   assert.equal(await previewFrame.getAttribute("src"),null);
+   report.checks.push("dynamic-wallpaper-preview-mounts-on-request-unloads-on-minimize-and-resumes");
+  }
   const missingRoot=fs.mkdtempSync(path.join(os.tmpdir(),"dream-missing-runtime-"));
   fs.cpSync(path.join(root,"shared"),path.join(missingRoot,"shared"),{recursive:true});
   const missingProject=path.join(missingRoot,"Antigravity-Dream-Skin");

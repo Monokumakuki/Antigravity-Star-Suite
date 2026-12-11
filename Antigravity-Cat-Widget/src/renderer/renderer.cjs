@@ -1,5 +1,7 @@
 (async()=>{
  const api=window.widgetApi,$=id=>document.getElementById(id),mascot=$("mascot");
+ const characterFrames=mascot.querySelectorAll(".agy-face img[srcset]");
+ let characterWidth;
  let lastStepNotice=-Infinity;
  let snapshot,selected="quota",closed=true,temporary=null,timeout,pointer=null,gesture=0,petAt=0,hoverCount=0,hoverTime=0,hit=null;
  const clickSounds=new Map();
@@ -284,6 +286,10 @@
  function render(){
   if(!snapshot)return;const s=snapshot.settings,l=snapshot.ledger;
   const size=snapshot.displayScale||s.scale;mascot.style.setProperty("--agy-width",size+"px");mascot.style.setProperty("--bubble-scale",size/220);mascot.style.setProperty("--agy-shift",(snapshot.artShift||0)+"px");mascot.dataset.state=snapshot.state;mascot.dataset.dock=snapshot.dockSide||"";mascot.dataset.cornerDock=snapshot.cornerDock||"";mascot.dataset.cornerPeek=String(Boolean(s.cornerPeek));mascot.dataset.breathing=String(s.breathing!==false);mascot.dataset.facing=snapshot.facing||"left";mascot.dataset.reducedMotion=String(s.reducedMotion);
+  if(characterWidth!==size){
+   characterWidth=size;
+   for(const image of characterFrames)image.sizes=size+"px";
+  }
   const update=snapshot.update;
   if(snapshot.manualUpdatePrompt&&snapshot.manualUpdatePrompt!==lastUpdatePrompt)dismissedVersion=null;
   lastUpdatePrompt=snapshot.manualUpdatePrompt||0;
@@ -421,7 +427,9 @@
   delete mascot.dataset.cueSettling;
   const clear=()=>{
    delete mascot.dataset.cue;delete mascot.dataset.cueLeaving;delete mascot.dataset.stickerReady;
-   $("line-sticker").style.opacity="";
+   const sticker=$("line-sticker");
+   sticker.style.opacity="";
+   sticker.removeAttribute("src");
   };
   if(immediate||!mascot.dataset.cue||snapshot?.settings.reducedMotion||matchMedia("(prefers-reduced-motion: reduce)").matches){clear();return;}
   mascot.dataset.cueLeaving="true";
@@ -439,7 +447,7 @@
   const revision=cueRevision;
   if(cue.startsWith("sticker-")){
    const image=$("line-sticker");
-   image.src="../../assets/ui/sticker-reactions/"+cue.slice(8)+".png";
+   image.src="../../assets/ui/sticker-reactions/"+cue.slice(8)+".webp";
    image.decode().then(()=>{
     if(revision!==cueRevision||mascot.dataset.cue!==cue)return;
     mascot.dataset.stickerReady="true";
