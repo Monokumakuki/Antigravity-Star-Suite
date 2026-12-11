@@ -100,7 +100,7 @@ test("TranscriptAdapter scanAsync slices work across turns and cleans up on stop
  const adapter = new TranscriptAdapter({ filePath: file, pollMs: 5000 });
  const liveEvents = [];
  adapter.on("turnDone", e => { if (!e.historical) liveEvents.push(e); });
- await adapter.scanAsync({ sliceMs: 1 });
+ await adapter.scanAsync({ sliceMs: Number.MAX_SAFE_INTEGER });
  assert.equal(liveEvents.length, 0);
  fs.appendFileSync(file, JSON.stringify({ ...step1, step_index: 2 }) + "\n");
  await adapter.scanAsync({ sliceMs: 1 });

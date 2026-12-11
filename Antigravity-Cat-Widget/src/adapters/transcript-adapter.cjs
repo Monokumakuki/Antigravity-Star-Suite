@@ -39,7 +39,8 @@ class TranscriptAdapter extends EventEmitter{
   if(this._scanning)return this._scanning;
   const sliceMs=Number.isFinite(options.sliceMs)&&options.sliceMs>0?options.sliceMs:8;
   const yieldTick=()=>new Promise(resolve=>setTimeout(resolve,0));
-  this._scanning=(async()=>{
+  // Assign the promise before a scan that needs no time slice can finish.
+  this._scanning=Promise.resolve().then(async()=>{
    try{
     const files=this._prepFiles();let newest=0,readable=0,sliceStart=Date.now();
     for(const file of files){
@@ -60,7 +61,7 @@ class TranscriptAdapter extends EventEmitter{
     }
     if(!this._stopped)this._emitStatus(readable,newest);
    }finally{this._scanning=null;}
-  })();
+  });
   return this._scanning;
  }
  start(options={}){
